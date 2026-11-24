@@ -8,3 +8,34 @@ coverage/
 .env.*
 credentials.txt
 credentials.*.txt
+
+# ---- vcsctl 追加：本地工具缓存与临时备份 ----
+.serena/
+.reasonix/
+.codegraph/
+*.bak
+*.bak-*
+*.bak2-*
+*.orig
+*.rej
+*.pid
+# ---- 密钥与抓取产物（永不入库）----
+keys_backup/
+key_candidates.txt
+keystr_cands.json
+*key*.txt
+carved/
+*cands*.json
+
+# vcsctl-extra: 虚拟环境 / 调试产物 / 抓取缓存
+.venv*/
+venv*/
+*venv*/
+_debug/
+*_cache/
+_runs/
+pw_*.png
+cs*.txt
+cc.txt
+*manual*.txt
+*.err

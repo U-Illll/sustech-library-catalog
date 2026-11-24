@@ -168,6 +168,9 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("transit schedule", "Read departures for a public bus route.", "read"),
   capability("transit stops", "List public stops for a live bus route.", "read"),
   capability("transit live", "Read public live bus positions.", "read"),
+  capability("leave status", "Read the authenticated student's leave state: identity, pending approvals, and semester leave totals.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("leave submit preview", "Run live ehall checks, compute affected courses, and print the exact student-leave payload without submitting anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("leave submit apply", "File one reviewed student-leave request in ehall, attach the uploaded evidence file, and notify the counsellor hook.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
 ] as const;
 
 function capability(

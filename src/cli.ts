@@ -206,6 +206,10 @@ import {
 } from "./tis/remaining-text.js";
 import { TransitClient } from "./transit/client.js";
 import { formatBusLines, formatBusSchedule, formatFacilities, formatLiveBuses } from "./transit/text.js";
+import { EhallSession } from "./leave/auth.js";
+import { LeaveClient } from "./leave/client.js";
+import { applyLeavePlan, buildLeavePlan, normaliseLeaveType, type LeaveSubmitInput } from "./leave/submit.js";
+import { formatLeaveApply, formatLeavePreview, formatLeaveStatus } from "./leave/text.js";
 import { WifiClient } from "./wifi/client.js";
 import { formatAssociation, formatWifiEvents } from "./wifi/text.js";
 import { CasSession, type CasServiceConfig } from "./sso/cas.js";
@@ -584,6 +588,9 @@ Usage:
   sustech transit schedule LINE [--route-index N] [--day workday|holiday]
   sustech transit stops LINE [--direction 0|1]
   sustech transit live
+  sustech leave status [--credentials-file PATH]
+  sustech leave submit preview --from YYYY-MM-DD --to YYYY-MM-DD --type sick|personal|other --reason TEXT --contact-name NAME --contact-phone PHONE [--attachment PATH] [--credentials-file PATH]
+  sustech leave submit apply --from YYYY-MM-DD --to YYYY-MM-DD --type sick|personal|other --reason TEXT --contact-name NAME --contact-phone PHONE [--attachment PATH] --confirm
 
 Output:
   Text is the default for people. Agents should pass --json; bulk consumers can pass --jsonl.
@@ -729,6 +736,12 @@ type Values = OutputFlags & {
   "weight-gap-period"?: string;
   "weight-distinct-weekday"?: string;
   "weight-campus-switch"?: string;
+  from?: string;
+  to?: string;
+  reason?: string;
+  "contact-name"?: string;
+  "contact-phone"?: string;
+  attachment?: string;
   yes?: boolean;
   help?: boolean;
 };
@@ -866,6 +879,10 @@ async function main(argv: string[]): Promise<void> {
   }
   if (group === "transit") {
     await runTransit(parsed.positionals, values, output);
+    return;
+  }
+  if (group === "leave") {
+    await runLeave(parsed.positionals, values, output);
     return;
   }
   if (group === "calendar") {
@@ -2471,6 +2488,105 @@ async function runTransit(
     return;
   }
   throw usageError(`Unknown command: ${positionals.join(" ")}`);
+}
+
+async function runLeave(
+  positionals: string[],
+  values: Values,
+  output: ReturnType<typeof resolveOutputOptions>,
+): Promise<void> {
+  const command = positionals[1];
+  const credentials = await resolvedCredentials(values);
+  const session = new EhallSession(credentials);
+  const client = new LeaveClient(session);
+
+  if (command === "status" && positionals.length === 2) {
+    await client.ensureRole();
+    const identity = await client.identity();
+    const pending = await client.pendingCount();
+    const today = new Date();
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    const stats = await client.stats(todayIso, todayIso);
+    writeSuccess({
+      command: "leave status",
+      data: { identity, pending, stats },
+      text: formatLeaveStatus(identity, pending, stats),
+    }, output);
+    return;
+  }
+
+  if (command === "submit" && positionals[2] === "preview" && positionals.length === 3) {
+    const input = leaveSubmitInput(values);
+    const plan = await buildLeavePlan(client, input);
+    writeSuccess({
+      command: "leave submit preview",
+      data: {
+        mode: "preview",
+        mutation: false,
+        type: plan.input.type,
+        from: plan.input.from,
+        to: plan.input.to,
+        days: plan.days,
+        student: plan.student,
+        semester: plan.semester,
+        stats: plan.stats,
+        pending: plan.pendingBefore,
+        qjlclx: plan.qjlclx,
+        affectedCourses: plan.affected,
+        attachment: plan.attachment ?? null,
+        wid: plan.fields.WID,
+        payload: plan.fields,
+        warnings: plan.warnings,
+      },
+      text: formatLeavePreview(plan),
+    }, output);
+    return;
+  }
+
+  if (command === "submit" && positionals[2] === "apply" && positionals.length === 3) {
+    if (!values.confirm) {
+      throw new ConfirmationRequiredError(
+        "ehall leave submit",
+        "ehall leave submit files a real leave request and notifies your counsellor. Re-run the exact previewed command with --confirm.",
+      );
+    }
+    const input = leaveSubmitInput(values);
+    const plan = await buildLeavePlan(client, input);
+    const result = await applyLeavePlan(client, plan);
+    writeSuccess({
+      command: "leave submit apply",
+      data: {
+        mode: "apply",
+        mutation: true,
+        type: plan.input.type,
+        from: plan.input.from,
+        to: plan.input.to,
+        days: plan.days,
+        wid: result.wid,
+        acknowledgment: result.ack,
+        evidenceUrl: result.evidenceUrl ?? null,
+        pendingBefore: result.pendingBefore,
+        pendingAfter: result.pendingAfter,
+        verified: result.pendingDelta > 0,
+      },
+      text: formatLeaveApply(plan, result),
+    }, output);
+    return;
+  }
+
+  throw usageError("Usage: sustech leave status | sustech leave submit preview|apply ...");
+}
+
+function leaveSubmitInput(values: Values): LeaveSubmitInput {
+  return {
+    from: required(values.from, "--from"),
+    to: required(values.to, "--to"),
+    type: normaliseLeaveType(required(values.type, "--type")),
+    reason: required(values.reason, "--reason"),
+    contactName: required(values["contact-name"], "--contact-name"),
+    contactPhone: required(values["contact-phone"], "--contact-phone"),
+    attachment: typeof values.attachment === "string" && values.attachment.trim() ? values.attachment.trim() : undefined,
+  };
 }
 
 async function runCalendar(
