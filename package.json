@@ -36,7 +36,8 @@
     "CHANGELOG.md",
     "README.md",
     "LICENSE",
-    "NOTICE.md"
+    "NOTICE.md",
+    "data/library-catalog"
   ],
   "repository": {
     "type": "git",

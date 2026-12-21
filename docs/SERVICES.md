@@ -220,3 +220,20 @@ The merge script dedupes by `id` and by `service+method+origin+path`; running
 it again with the same inbox is a no-op. Endpoints already implemented before
 this session (leave student-info/identity/login and TIS evaluation read
 status) are listed under `existingRefs` instead of being duplicated.
+
+## Offline library catalog (bundled data)
+
+The fork bundles the library catalog release (`data/library-catalog`, 188,512
+records) and exposes it through the read-only `library local` command family:
+
+- `library local search QUERY [--limit N] [--data DIR]` — TF-IDF keyword search
+- `library local get MMS` — card, location, book-label call numbers, cluster, Primo identity
+- `library local similar MMS` — semantic neighbours from the int8 vector index
+- `library local links MMS` — precomputed kNN semantic links
+- `library local cluster MMS|#ID`, `library local stats`, `library local subjects`
+- `library local shelves [QUERY]`, `library local docid MMS`
+
+The data directory is resolved from `--data`, `SUSTECH_LIBRARY_CATALOG_DIR`,
+`LIB_CATALOG_DATA`, the bundled `data/library-catalog`, then the local
+`~/go/lib-catalog-release/v1` fallback. These commands do not touch the
+network and do not modify the catalog.

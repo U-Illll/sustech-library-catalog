@@ -420,6 +420,17 @@ import {
   formatWsDetail,
   formatWsPrograms,
 } from "./services/text.js";
+import { LocalCatalog, resolveLibraryCatalogDataDir } from "./library-catalog/local-catalog.js";
+import {
+  formatLocalCatalogBook,
+  formatLocalCatalogCluster,
+  formatLocalCatalogDocid,
+  formatLocalCatalogHits,
+  formatLocalCatalogSearch,
+  formatLocalCatalogShelves,
+  formatLocalCatalogStats,
+  formatLocalCatalogSubjects,
+} from "./library-catalog/text.js";
 import type { ExamRecord, PersonalScheduleEntry } from "./tis/types.js";
 
 const VERSION = CLI_VERSION;
@@ -521,6 +532,15 @@ Usage:
   sustech library search QUERY [--limit N] [--browser [--interactive]]
   sustech library detail CONTEXT:DOC_ID [--browser [--interactive]]
   sustech library search-url QUERY [--limit N]
+  sustech library local search QUERY [--limit N] [--data DIR]
+  sustech library local get MMS [--data DIR]
+  sustech library local similar MMS [--limit N] [--data DIR]
+  sustech library local links MMS [--limit N] [--data DIR]
+  sustech library local cluster MMS|#ID [--data DIR]
+  sustech library local stats [--data DIR]
+  sustech library local shelves [QUERY] [--limit N] [--data DIR]
+  sustech library local subjects [--data DIR]
+  sustech library local docid MMS [--data DIR]
   sustech booking whoami
   sustech booking rooms [QUERY] [--available] [--page N] [--page-size N]
   sustech booking my-meetings [--page N] [--page-size N]
@@ -666,6 +686,7 @@ type Values = OutputFlags & {
   category?: string;
   section?: string;
   source?: string[];
+  data?: string;
   page?: string;
   "page-size"?: string;
   "folder-type"?: string;
@@ -5825,6 +5846,10 @@ async function runLibrary(
   output: ReturnType<typeof resolveOutputOptions>,
 ): Promise<void> {
   const command = positionals[1];
+  if (command === "local") {
+    await runLibraryLocal(positionals.slice(2), values, output);
+    return;
+  }
   if (command === "search") {
     const query = positionals.slice(2).join(" ").trim();
     if (!query) throw usageError("A library search query is required.");
@@ -5898,6 +5923,117 @@ async function runLibrary(
     return;
   }
   throw usageError(`Unknown command: ${positionals.join(" ")}`);
+}
+
+async function runLibraryLocal(
+  args: string[],
+  values: Values,
+  output: ReturnType<typeof resolveOutputOptions>,
+): Promise<void> {
+  const operation = args[0];
+  const dataDir = resolveLibraryCatalogDataDir(typeof values.data === "string" && values.data.trim() ? values.data : undefined);
+  const catalog = new LocalCatalog(dataDir);
+  if (operation === "search") {
+    const query = args.slice(1).join(" ").trim();
+    if (!query) throw usageError("A library local search query is required.");
+    const limit = parsePositiveInteger(values.limit, 10, "--limit");
+    if (limit > 50) throw usageError("--limit cannot exceed 50 for library local search.");
+    const result = await catalog.search(query, limit);
+    writeSuccess({
+      command: "library local search",
+      data: { mutation: false, transport: "local-catalog", dataDir, result },
+      text: formatLocalCatalogSearch(result),
+      items: result.items,
+      summary: { query, mode: result.mode, total: result.total, shown: result.items.length, transport: "local-catalog" },
+    }, output);
+    return;
+  }
+  if (operation === "get") {
+    const mms = args[1]?.trim();
+    if (!mms) throw usageError("A library local get mms is required.");
+    const detail = await catalog.get(mms);
+    writeSuccess({
+      command: "library local get",
+      data: { mutation: false, transport: "local-catalog", dataDir, detail },
+      text: formatLocalCatalogBook(detail),
+      items: [detail],
+      summary: { mms: detail.mms, title: detail.title, transport: "local-catalog" },
+    }, output);
+    return;
+  }
+  if (operation === "similar" || operation === "links") {
+    const mms = args[1]?.trim();
+    if (!mms) throw usageError(`A library local ${operation} mms is required.`);
+    const limit = parsePositiveInteger(values.limit, operation === "links" ? 12 : 10, "--limit");
+    if (limit > 50) throw usageError(`--limit cannot exceed 50 for library local ${operation}.`);
+    const hits = operation === "similar" ? await catalog.similar(mms, limit) : await catalog.links(mms, limit);
+    const heading = operation === "similar" ? "Library offline semantic neighbours" : "Library offline semantic links";
+    writeSuccess({
+      command: `library local ${operation}`,
+      data: { mutation: false, transport: "local-catalog", dataDir, mms, hits },
+      text: formatLocalCatalogHits(heading, mms, hits),
+      items: hits,
+      summary: { mms, shown: hits.length, transport: "local-catalog" },
+    }, output);
+    return;
+  }
+  if (operation === "cluster") {
+    const target = args[1]?.trim();
+    if (!target) throw usageError("A library local cluster target (MMS or #ID) is required.");
+    const cluster = await catalog.cluster(target);
+    writeSuccess({
+      command: "library local cluster",
+      data: { mutation: false, transport: "local-catalog", dataDir, cluster },
+      text: formatLocalCatalogCluster(cluster),
+      items: [cluster],
+      summary: { clusterId: cluster.id, size: cluster.size, transport: "local-catalog" },
+    }, output);
+    return;
+  }
+  if (operation === "stats") {
+    const stats = catalog.stats();
+    writeSuccess({
+      command: "library local stats",
+      data: { mutation: false, transport: "local-catalog", dataDir, stats },
+      text: formatLocalCatalogStats(stats),
+    }, output);
+    return;
+  }
+  if (operation === "subjects") {
+    const subjects = catalog.subjects();
+    writeSuccess({
+      command: "library local subjects",
+      data: { mutation: false, transport: "local-catalog", dataDir, subjects },
+      text: formatLocalCatalogSubjects(subjects),
+    }, output);
+    return;
+  }
+  if (operation === "shelves") {
+    const query = args.slice(1).join(" ").trim() || undefined;
+    const limit = parsePositiveInteger(values.limit, 20, "--limit");
+    if (limit > 50) throw usageError("--limit cannot exceed 50 for library local shelves.");
+    const shelves = catalog.shelves(query, limit);
+    writeSuccess({
+      command: "library local shelves",
+      data: { mutation: false, transport: "local-catalog", dataDir, query, shelves },
+      text: formatLocalCatalogShelves(shelves),
+      items: shelves,
+      summary: { query, shown: shelves.length, transport: "local-catalog" },
+    }, output);
+    return;
+  }
+  if (operation === "docid") {
+    const mms = args[1]?.trim();
+    if (!mms) throw usageError("A library local docid mms is required.");
+    const doc = catalog.docid(mms);
+    writeSuccess({
+      command: "library local docid",
+      data: { mutation: false, transport: "local-catalog", dataDir, ...doc },
+      text: formatLocalCatalogDocid(doc),
+    }, output);
+    return;
+  }
+  throw usageError("Usage: sustech library local search|get|similar|links|cluster|stats|shelves|subjects|docid ...");
 }
 
 async function runBooking(
