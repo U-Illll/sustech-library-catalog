@@ -204,3 +204,19 @@ For Blackboard and WS, the CLI layer now bridges that gap with the shared CAS
 session in `src/sso/cas.ts`. That is enough for the Blackboard/WS commands in
 this repo, but the reusable adapter status remains `adapter_required` because
 other callers still need to provide the same authenticated transport explicitly.
+
+## Endpoint notes catalog (2026-12-21 session)
+
+`docs/ENDPOINT_NOTES.md` (generated from `data/endpoint-notes/endpoints.json`)
+records the TIS teaching-evaluation protocol and the ehall 书院教育 (syjy)
+registration / assignment-upload endpoints discovered and used on 2026-12-21,
+including request bodies and field meanings.
+
+- Canonical data: `data/endpoint-notes/endpoints.json`
+- Inbox seed: `data/endpoint-notes/inbox/20261221-session.json`
+- Idempotent merge: `node scripts/merge-endpoint-notes.mjs`
+
+The merge script dedupes by `id` and by `service+method+origin+path`; running
+it again with the same inbox is a no-op. Endpoints already implemented before
+this session (leave student-info/identity/login and TIS evaluation read
+status) are listed under `existingRefs` instead of being duplicated.
