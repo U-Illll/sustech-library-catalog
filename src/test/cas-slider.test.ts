@@ -5,6 +5,7 @@ import { deflateSync } from "node:zlib";
 import { crc32, decodePng, type RgbaImage } from "../sso/png.js";
 import { aes128EcbBase64, sliderPointPayload, solveSliderPuzzle } from "../sso/cas-slider.js";
 import { CasSession } from "../sso/cas.js";
+import { EhallSession } from "../leave/auth.js";
 
 const credentials = { sid: "12345678", password: "secret", source: "environment" as const };
 const SECRET_KEY = "0123456789abcdef";
@@ -250,3 +251,70 @@ function responseWithUrl(
   Object.defineProperty(response, "url", { value: url });
   return response;
 }
+
+test("EhallSession solves the CAS slider on an ehall sign-in challenge", async () => {
+  const originalFetch = globalThis.fetch;
+  const background = syntheticBackground(310, 155);
+  const piece = syntheticJigsaw(background, 47, 185);
+  const casLoginUrl = "https://cas.sustech.edu.cn/cas/login?service=https%3A%2F%2Fehall.sustech.edu.cn%2Famp-auth-adapter%2FloginSuccess%3FsessionToken%3Dabc";
+  const seen: string[] = [];
+  let loginBody = "";
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : "";
+    seen.push(`${method} ${url}`);
+    if (url.includes("amp-auth-adapter/login?")) return responseWithUrl(null, 302, url, { location: casLoginUrl });
+    if (url.includes("amp-auth-adapter/loginSuccess")) return responseWithUrl(null, 302, url, { location: "https://ehall.sustech.edu.cn/login" });
+    if (url.endsWith("/login")) return responseWithUrl("ok", 200, url);
+    if (url.startsWith("https://cas.sustech.edu.cn/cas/login") && method === "GET") {
+      return responseWithUrl(`
+        <form>
+          <input name="execution" value="e1">
+          <input name="g-recaptcha-response">
+          <div id="su-recaptcha"></div>
+          <script>document.querySelector('#su-recaptcha').slideVerify({});</script>
+        </form>
+      `, 200, url);
+    }
+    if (url === "https://cas.sustech.edu.cn/captcha/api/get") {
+      return jsonResponse({
+        success: true,
+        repData: {
+          secretKey: SECRET_KEY,
+          token: TOKEN,
+          originalImageBase64: encodePng(background).toString("base64"),
+          jigsawImageBase64: encodePng(piece).toString("base64"),
+        },
+      }, url);
+    }
+    if (url === "https://cas.sustech.edu.cn/captcha/api/check") {
+      const payload = JSON.parse(body) as { pointJson: string };
+      assert.equal(decrypt(payload.pointJson, SECRET_KEY), '{"x":185,"y":5}');
+      return jsonResponse({ success: true }, url);
+    }
+    if (url.startsWith("https://cas.sustech.edu.cn/cas/login") && method === "POST") {
+      loginBody = body;
+      return responseWithUrl(null, 302, url, {
+        location: "https://ehall.sustech.edu.cn/amp-auth-adapter/loginSuccess?sessionToken=abc",
+      });
+    }
+    if (url.includes("getConfigUserInfo")) {
+      return jsonResponse({ returnCode: "#E000000000000", data: ["12612911", "Test", "树仁书院"] }, url);
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+
+  try {
+    const session = new EhallSession({ sid: "12612911", password: "secret", source: "environment" });
+    await session.login();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const form = new URLSearchParams(loginBody);
+  assert.equal(decrypt(form.get("g-recaptcha-response") ?? "", SECRET_KEY), `${TOKEN}---{"x":185,"y":5}`);
+  assert.ok(seen.some((entry) => entry === "POST https://cas.sustech.edu.cn/captcha/api/get"));
+  assert.ok(seen.some((entry) => entry === "POST https://cas.sustech.edu.cn/captcha/api/check"));
+});

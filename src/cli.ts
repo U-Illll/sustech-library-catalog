@@ -212,6 +212,8 @@ import { EhallSession } from "./leave/auth.js";
 import { LeaveClient } from "./leave/client.js";
 import { applyLeavePlan, buildLeavePlan, normaliseLeaveType, type LeaveSubmitInput } from "./leave/submit.js";
 import { formatLeaveApply, formatLeavePreview, formatLeaveStatus } from "./leave/text.js";
+import { ClubClient } from "./club/client.js";
+import { formatClubAdvisors, formatClubInfo, formatClubList, formatClubMembers, formatClubMine, maskEmail, maskPhone } from "./club/text.js";
 import { WifiClient } from "./wifi/client.js";
 import { formatAssociation, formatWifiEvents } from "./wifi/text.js";
 import { CasSession, type CasServiceConfig } from "./sso/cas.js";
@@ -614,6 +616,11 @@ Usage:
   sustech leave status [--credentials-file PATH]
   sustech leave submit preview --from YYYY-MM-DD --to YYYY-MM-DD --type sick|personal|other --reason TEXT --contact-name NAME --contact-phone PHONE [--attachment PATH] [--credentials-file PATH]
   sustech leave submit apply --from YYYY-MM-DD --to YYYY-MM-DD --type sick|personal|other --reason TEXT --contact-name NAME --contact-phone PHONE [--attachment PATH] --confirm
+  sustech club list [QUERY] [--type TYPE] [--limit N] [--credentials-file PATH]
+  sustech club info CLUB [--credentials-file PATH]
+  sustech club members CLUB [--limit N] [--credentials-file PATH]
+  sustech club advisors CLUB [--reveal] [--credentials-file PATH]
+  sustech club mine [--credentials-file PATH]
 
 Output:
   Text is the default for people. Agents should pass --json; bulk consumers can pass --jsonl.
@@ -917,6 +924,10 @@ async function main(argv: string[]): Promise<void> {
   }
   if (group === "leave") {
     await runLeave(parsed.positionals, values, output);
+    return;
+  }
+  if (group === "club") {
+    await runClub(parsed.positionals, values, output);
     return;
   }
   if (group === "calendar") {
@@ -2687,6 +2698,125 @@ function leaveSubmitInput(values: Values): LeaveSubmitInput {
     contactPhone: required(values["contact-phone"], "--contact-phone"),
     attachment: typeof values.attachment === "string" && values.attachment.trim() ? values.attachment.trim() : undefined,
   };
+}
+
+async function runClub(
+  positionals: string[],
+  values: Values,
+  output: ReturnType<typeof resolveOutputOptions>,
+): Promise<void> {
+  const command = positionals[1];
+  const credentials = await resolvedCredentials(values);
+  const session = new EhallSession(credentials);
+  const client = new ClubClient(session);
+
+  if (command === "list" && positionals.length <= 3) {
+    const query = positionals[2]?.trim();
+    const limit = parsePositiveInteger(values.limit, 50, "--limit");
+    await client.ensureRole();
+    const all = await client.listClubs();
+    let clubs = all;
+    if (query) {
+      const needle = query.toLowerCase();
+      clubs = clubs.filter((club) =>
+        [club.STMC, club.STJC, club.STYWM, club.STQH].some((value) =>
+          typeof value === "string" && value.toLowerCase().includes(needle),
+        ),
+      );
+    }
+    const typeFilter = typeof values.type === "string" ? values.type.trim() : "";
+    if (typeFilter) {
+      const needle = typeFilter.toLowerCase();
+      clubs = clubs.filter((club) =>
+        [club.STXZ_DISPLAY, club.STLX_DISPLAY, club.STXZ, club.STLX].some((value) =>
+          typeof value === "string" && value.toLowerCase() === needle,
+        ),
+      );
+    }
+    const matched = clubs.length;
+    const shown = clubs.slice(0, limit);
+    writeSuccess({
+      command: "club list",
+      data: { total: all.length, matched, count: shown.length, clubs: shown },
+      text: formatClubList({ total: all.length, matched, clubs: shown }),
+      items: shown,
+      summary: { total: all.length, matched, count: shown.length },
+    }, output);
+    return;
+  }
+
+  if (command === "info" && positionals.length === 3) {
+    await client.ensureRole();
+    const detail = await client.detail(positionals[2]!);
+    writeSuccess({
+      command: "club info",
+      data: detail,
+      text: formatClubInfo(detail),
+    }, output);
+    return;
+  }
+
+  if (command === "members" && positionals.length === 3) {
+    const limit = parsePositiveInteger(values.limit, 100, "--limit");
+    await client.ensureRole();
+    const club = await client.resolveClub(positionals[2]!);
+    const result = await client.members(club.WID, limit);
+    writeSuccess({
+      command: "club members",
+      data: {
+        club: { WID: club.WID, name: club.STMC ?? null, shortName: club.STJC ?? null },
+        totalSize: result.totalSize,
+        rows: result.rows,
+      },
+      text: formatClubMembers(club, result),
+      items: result.rows,
+      summary: { club: club.STMC ?? club.WID, total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "advisors" && positionals.length === 3) {
+    await client.ensureRole();
+    const club = await client.resolveClub(positionals[2]!);
+    const result = await client.advisors(club.WID);
+    const reveal = values.reveal === true;
+    const rows = reveal
+      ? result.rows
+      : result.rows.map((row) => {
+        const next: Record<string, unknown> = { ...row };
+        if ("ZDLSYX" in next) next.ZDLSYX = maskEmail(next.ZDLSYX);
+        if ("ZDLSDH" in next) next.ZDLSDH = maskPhone(next.ZDLSDH);
+        return next;
+      });
+    writeSuccess({
+      command: "club advisors",
+      data: {
+        club: { WID: club.WID, name: club.STMC ?? null, shortName: club.STJC ?? null },
+        totalSize: result.totalSize,
+        revealed: reveal,
+        rows,
+      },
+      text: formatClubAdvisors(club, result, reveal),
+      items: rows,
+      summary: { club: club.STMC ?? club.WID, total: result.totalSize },
+    }, output);
+    return;
+  }
+
+  if (command === "mine" && positionals.length === 2) {
+    await client.ensureRole();
+    const result = await client.mine();
+    writeSuccess({
+      command: "club mine",
+      data: result,
+      text: formatClubMine(result),
+      items: result.managed,
+      summary: { managed: result.managed.length, pendingApplication: result.pendingApplication.length },
+    }, output);
+    return;
+  }
+
+  throw usageError("Usage: sustech club list [QUERY] | info CLUB | members CLUB | advisors CLUB | mine");
 }
 
 async function runCalendar(

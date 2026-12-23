@@ -528,3 +528,21 @@ this session. They are intentionally not duplicated in the catalog.
 | `tis.evaluation.listCourses` | `src/tis/remaining-evaluation.ts` | listEcaluationRalationshipEnriry 已实现（只读状态） |
 | `tis.evaluation.listTasks` | `src/tis/remaining-evaluation.ts` | listObtainPersonnelEvaluationTasks 已实现（只读状态） |
 
+
+## Student club module (xgstgl, 2026-12-23 实测)
+
+| id | endpoint | note |
+| --- | --- | --- |
+| `ehall.club.appConfig` | `POST /xgxsfw/sys/swpubapp/indexmenu/getAppConfig.do?appId=5952947137384213&appName=xgstgl` | MODULES: dbgl/stxx/sqclst/cjwt；角色 20150808183545465 本科生组 |
+| `ehall.club.role` | `POST /xgxsfw/sys/funauthapp/api/changeAppRole/xgstgl/{roleId}.do` + `swpubapp/userinfo/setXgCommonAppRole.do` | 未绑定角色时业务 API 403 |
+| `ehall.club.clubs` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STXX_QUERY.do` | 217 社团；字段 STMC/STJC/STYWM/STXZ_DISPLAY/STLX_DISPLAY/STJJ/XYCN/JFGL/STQH/STEMAIL/STZC/FJ/STBH/STXJ/STDQZT/FZRXH |
+| `ehall.club.members` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STCY_QUERY.do` | body `STID=<WID>`；成员含 已入社/待确认/已退社 |
+| `ehall.club.advisors` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STZDLS_QUERY.do` | body `STID=<WID>`；字段 ZDLSGH/ZDLSDW_DISPLAY/ZDLSYX/ZDLSDH/DQZT_DISPLAY |
+| `ehall.club.annualReviews` | `POST /xgxsfw/sys/xgstgl/modules/stns/T_XG_NKD_STGL_STNS_QUERY.do` | 返回全部年审行，本地按 STMC/STBH 过滤 |
+| `ehall.club.manage` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STMANAGE_QUERY.do` | body `DQZT=0` 是当前账号任社长的社团 |
+| `ehall.club.currentApplication` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/sqst_cxdtjstsj.do` | 当前申请成立社团草稿数据 |
+| `ehall.club.faq` | `POST /xgxsfw/sys/xgstgl/modules/cjwt/T_XG_NKD_STGL_CJWTGL_QUERY.do` | 常见问题（尚未接入 CLI） |
+| `ehall.club.approve` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_APPRO_RECORD_SAVE.do` 等 | 审批/成立提交均为写接口，未接入 CLI |
+
+备注：ehall 全量服务目录（58 个学生可见应用）无“经费/报销”应用；学生活动平台 (xshdapp) 只有
+活动浏览/学生活动管理两个模块且模块 JS 无经费/预算/报销字段。

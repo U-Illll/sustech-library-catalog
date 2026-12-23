@@ -13,9 +13,20 @@ All notable changes to `sustech-cli` are documented in this file.
   `captchaVerification` in the login form. It also completes CAS's follow-up
   `proceed` notice page. Three challenge attempts per login, same cookie jar;
   set `SUSTECH_CAS_SLIDER=0` to keep the upstream fail-closed behaviour.
+- Ehall 社团管理 (xgstgl) read-only commands: `club list [QUERY] [--type TYPE] [--limit N]`,
+  `club info CLUB`, `club members CLUB [--limit N]`, `club advisors CLUB [--reveal]`, and
+  `club mine`. They activate the student role once per session, paginate
+  `T_XG_NKD_STGL_STXX_QUERY`, resolve a club by WID / exact name / unique substring (ambiguous
+  matches fail closed), and report member count, advisor records, annual-review rows, and a
+  completeness checklist (missing advisor, charter, members, etc.). Advisor contact details are
+  masked unless `--reveal` is passed.
 
 ### Fixed
 
+- Ehall sign-in (`src/leave/auth.ts`) now also solves the CAS slider CAPTCHA through the shared
+  solver, upgrades the same-host `http://ehall.sustech.edu.cn` SSO hop to HTTPS, and falls back
+  to the `serviceCenterData.json` `hasLogin` probe when the legacy `getConfigUserInfo` probe no
+  longer echoes the student id.
 - macOS Keychain credentials no longer prompt for the login password on every
   command after a Node/Homebrew upgrade. The stored item now trusts the stable
   `/usr/bin/security` helper instead of the Node interpreter that created it,

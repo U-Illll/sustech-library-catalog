@@ -328,4 +328,9 @@ export const COMMAND_OPTIONS: Readonly<Record<string, readonly CliOptionName[]>>
   "leave status": ["credentials-file"],
   "leave submit preview": ["credentials-file", "from", "to", "type", "reason", "contact-name", "contact-phone", "attachment"],
   "leave submit apply": ["credentials-file", "from", "to", "type", "reason", "contact-name", "contact-phone", "attachment", "confirm"],
+  "club list": ["credentials-file", "type", "limit"],
+  "club info": ["credentials-file"],
+  "club members": ["credentials-file", "limit"],
+  "club advisors": ["credentials-file", "reveal"],
+  "club mine": ["credentials-file"],
 };

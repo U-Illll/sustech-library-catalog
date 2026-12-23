@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { Credentials } from "../core/credentials.js";
 import { CliError } from "../core/errors.js";
 import { USER_AGENT } from "../core/version.js";
+import { decodePng } from "../sso/png.js";
+import { SLIDER_MIN_SCORE, sliderPointPayload, solveSliderPuzzle, type SliderPuzzleResult } from "../sso/cas-slider.js";
 
 export const EHALL_BASE = "https://ehall.sustech.edu.cn";
 /** The classic student-leave application (qjgl) published inside the xgxsfw deployment. */
@@ -114,19 +117,102 @@ export class EhallSession {
       await this.loginViaCas(new URL(location, adapterUrl).toString());
     }
 
-    // Verify the resulting session against a service endpoint that echoes the student identity.
+    // Verify the resulting session. The historical getConfigUserInfo probe stops echoing the
+    // student id when its server-side user lookup breaks, so fall back to the authed-only
+    // service-center feed whose hasLogin flag is reliable.
     const probe = await this.requestRaw(
       `${this.baseUrl.origin}/xgxsfw/sys/swpubapp/userinfo/getConfigUserInfo.do?USERID=${encodeURIComponent(this.credentials.sid)}`,
       { method: "POST" },
     );
     const probeBody = await probe.text();
-    if (probe.status !== 200 || !probeBody.includes(this.credentials.sid)) {
-      throw new CliError("The ehall session could not be verified after sign-in.", "AUTHENTICATION_FAILED", 2, {
-        status: probe.status,
-        bodySample: collapseText(probeBody).slice(0, 160),
-      });
+    let verified = probe.status === 200 && probeBody.includes(this.credentials.sid);
+    let detail: Record<string, unknown> = { status: probe.status, bodySample: collapseText(probeBody).slice(0, 160) };
+    if (!verified) {
+      const fallback = await this.requestRaw(
+        `${this.baseUrl.origin}/jsonp/serviceCenterData.json?searchKey=&containLabels=false`,
+        {
+          method: "GET",
+          headers: {
+            "x-requested-with": "XMLHttpRequest",
+            accept: "application/json, text/javascript, */*; q=0.01",
+          },
+        },
+      );
+      const fallbackText = await fallback.text();
+      let hasLogin = false;
+      try {
+        hasLogin = (JSON.parse(fallbackText) as { hasLogin?: boolean }).hasLogin === true;
+      } catch {
+        hasLogin = false;
+      }
+      verified = fallback.status === 200 && hasLogin;
+      detail = {
+        probeStatus: probe.status,
+        fallbackStatus: fallback.status,
+        hasLogin,
+        bodySample: collapseText(fallbackText).slice(0, 160),
+      };
+    }
+    if (!verified) {
+      throw new CliError("The ehall session could not be verified after sign-in.", "AUTHENTICATION_FAILED", 2, detail);
     }
     this.authenticated = true;
+  }
+
+  /** Solve the CAS aj-captcha blockPuzzle slider in the same cookie jar and return `captchaVerification`. */
+  private async solveSliderChallenge(loginUrl: string): Promise<string> {
+    const clientUid = `slider${randomUUID()}`;
+    const headers = {
+      "content-type": "application/json;charset=UTF-8",
+      "accept-language": "zh-CN",
+      origin: CAS_BASE,
+      referer: loginUrl,
+    };
+    let lastDetail: Record<string, unknown> = {};
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const challengeResponse = await this.requestRaw(`${CAS_BASE}/captcha/api/get`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ captchaType: "blockPuzzle", clientUid, ts: Date.now(), projectCode: "sustech_cas" }),
+      });
+      const challenge = await challengeResponse.json().catch(() => undefined) as
+        | { success?: boolean; repMsg?: string; repData?: { originalImageBase64?: string; jigsawImageBase64?: string; secretKey?: string; token?: string } }
+        | undefined;
+      const repData = challenge?.repData;
+      if (!challenge?.success || !repData?.originalImageBase64 || !repData.jigsawImageBase64 || !repData.secretKey || !repData.token) {
+        lastDetail = { attempt, stage: "get", reason: challenge?.repMsg ?? "empty challenge" };
+        continue;
+      }
+      let point: SliderPuzzleResult;
+      try {
+        point = solveSliderPuzzle(
+          decodePng(Buffer.from(repData.originalImageBase64, "base64")),
+          decodePng(Buffer.from(repData.jigsawImageBase64, "base64")),
+        );
+      } catch (error) {
+        lastDetail = { attempt, stage: "solve", reason: error instanceof Error ? error.message : String(error) };
+        continue;
+      }
+      if (point.score < SLIDER_MIN_SCORE) {
+        lastDetail = { attempt, stage: "solve", reason: "low match score", score: Number(point.score.toFixed(3)) };
+        continue;
+      }
+      const { pointJson, captchaVerification } = sliderPointPayload(repData.secretKey, repData.token, point.x, point.y);
+      const checkResponse = await this.requestRaw(`${CAS_BASE}/captcha/api/check`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ captchaType: "blockPuzzle", pointJson, token: repData.token, clientUid, projectCode: "sustech_cas", ts: Date.now() }),
+      });
+      const verdict = await checkResponse.json().catch(() => undefined) as { success?: boolean; repMsg?: string } | undefined;
+      if (verdict?.success) return captchaVerification;
+      lastDetail = { attempt, stage: "check", reason: verdict?.repMsg ?? "rejected" };
+    }
+    throw new CliError(
+      "CAS requires an interactive CAPTCHA and the slider solver could not pass it.",
+      "CAS_INTERACTIVE_CHALLENGE_REQUIRED",
+      2,
+      { passwordSubmitted: false, captchaSolver: lastDetail },
+    );
   }
 
   private async loginViaCas(casLoginUrl: string): Promise<void> {
@@ -136,13 +222,17 @@ export class EhallSession {
     if (!execution) {
       throw new CliError("CAS login page did not include an execution token.", "CAS_PROTOCOL_ERROR", 1, {});
     }
+    let captchaVerification = "";
     if (/name=["']g-recaptcha-response["']/iu.test(page) && /slideVerify|captchaVerification|su-recaptcha/iu.test(page)) {
-      throw new CliError(
-        "CAS currently requires an interactive slide CAPTCHA that the CLI will not bypass. Sign in through the official browser page, or retry later when the risk-control window closes.",
-        "CAS_INTERACTIVE_CHALLENGE_REQUIRED",
-        2,
-        { passwordSubmitted: false },
-      );
+      if (!sliderSolverEnabled()) {
+        throw new CliError(
+          "CAS currently requires an interactive slide CAPTCHA that the CLI will not bypass. Sign in through the official browser page, or unset SUSTECH_CAS_SLIDER=0 to let the bundled slider solver attempt the challenge.",
+          "CAS_INTERACTIVE_CHALLENGE_REQUIRED",
+          2,
+          { passwordSubmitted: false },
+        );
+      }
+      captchaVerification = await this.solveSliderChallenge(casLoginUrl);
     }
 
     const form = new URLSearchParams({
@@ -152,6 +242,7 @@ export class EhallSession {
       _eventId: "submit",
       geolocation: "",
     });
+    if (captchaVerification) form.set("g-recaptcha-response", captchaVerification);
     let result = await this.requestRaw(casLoginUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -200,6 +291,10 @@ export class EhallSession {
       const location = response.headers.get("location");
       if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
       const next = new URL(location, url);
+      if (next.protocol === "http:" && next.hostname.toLowerCase() === this.baseUrl.hostname.toLowerCase()) {
+        // ehall sometimes answers an SSO hop with http://<same host>; keep the chain on HTTPS.
+        next.protocol = "https:";
+      }
       if (!this.hostAllowed(next.hostname)) {
         throw new CliError("Login chain attempted to leave the ehall/CAS hosts.", "UNSAFE_REDIRECT", 1, {
           to: next.hostname,
@@ -322,6 +417,11 @@ export class EhallSession {
     this.cookies.add(response, url);
     return response;
   }
+}
+
+function sliderSolverEnabled(): boolean {
+  const value = process.env.SUSTECH_CAS_SLIDER?.trim().toLowerCase();
+  return value !== "0" && value !== "false" && value !== "off";
 }
 
 function singleSetCookie(headers: Headers): string[] {

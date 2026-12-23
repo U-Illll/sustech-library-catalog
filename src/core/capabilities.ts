@@ -180,6 +180,11 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("leave status", "Read the authenticated student's leave state: identity, pending approvals, and semester leave totals.", "read", { authentication: "sustech-cas", status: "preview" }),
   capability("leave submit preview", "Run live ehall checks, compute affected courses, and print the exact student-leave payload without submitting anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
   capability("leave submit apply", "File one reviewed student-leave request in ehall, attach the uploaded evidence file, and notify the counsellor hook.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club list", "Search registered SUSTech student clubs with category, scope type, status, leader sid, and WID.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("club info", "Read one club record plus member count, advisor records, annual reviews, and field-completeness gaps (advisor, charter, members).", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("club members", "List one club's member records with role, grade, department, college, and membership status.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("club advisors", "List one club's guidance-teacher records; contact details are masked unless --reveal is passed.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("club mine", "Read the authenticated student's active club-leadership records and any in-progress founding application.", "read", { authentication: "sustech-cas", status: "preview" }),
 ] as const;
 
 function capability(
