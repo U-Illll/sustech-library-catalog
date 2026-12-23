@@ -7,6 +7,7 @@ import { browserDispatcher } from "../core/tls-dispatcher.js";
 import { CookieJar } from "../sso/cookies.js";
 import { decodePng } from "../sso/png.js";
 import { SLIDER_MIN_SCORE, sliderPointPayload, solveSliderPuzzle, type SliderPuzzleResult } from "../sso/cas-slider.js";
+import { buildCasLoginForm, extractCasExecution } from "../sso/cas-form.js";
 
 export const EHALL_BASE = "https://ehall.sustech.edu.cn";
 /** The classic student-leave application (qjgl) published inside the xgxsfw deployment. */
@@ -223,7 +224,7 @@ export class EhallSession {
   private async loginViaCas(casLoginUrl: string): Promise<void> {
     const pageResponse = await this.requestRaw(casLoginUrl);
     const page = await pageResponse.text();
-    const execution = /name=["']execution["']\s+value=["']([^"']+)["']/u.exec(page)?.[1];
+    const execution = extractCasExecution(page);
     if (!execution) {
       throw new CliError("CAS login page did not include an execution token.", "CAS_PROTOCOL_ERROR", 1, {});
     }
@@ -240,14 +241,12 @@ export class EhallSession {
       captchaVerification = await this.solveSliderChallenge(casLoginUrl);
     }
 
-    const form = new URLSearchParams({
+    const form = buildCasLoginForm(page, {
       username: this.credentials.sid,
       password: this.credentials.password,
       execution,
-      _eventId: "submit",
-      geolocation: "",
+      captchaVerification,
     });
-    if (captchaVerification) form.set("g-recaptcha-response", captchaVerification);
     let result = await this.requestRaw(casLoginUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },

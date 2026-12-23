@@ -40,6 +40,7 @@ import { validateCourseDetailOptions } from "./tis/course-detail.js";
 import { formatCourseDetail } from "./tis/course-detail-text.js";
 import { formatBrandArt, shouldUseBrandColor } from "./core/branding.js";
 import { CAPABILITIES, formatCapabilities } from "./core/capabilities.js";
+import { installBrowserTransport } from "./core/browser-transport.js";
 import { CLI_PARSE_OPTIONS, COMMAND_OPTIONS, SHARED_OUTPUT_OPTION_NAMES, type CliOptionName } from "./core/command-metadata.js";
 import { CONSEQUENCES, consequenceByOperation, formatConsequences } from "./core/consequences.js";
 import { resolveCredentials, type Credentials } from "./core/credentials.js";
@@ -824,6 +825,7 @@ function credentialStoreOptionsFromEnv(): CredentialStoreOptions {
 }
 
 async function main(argv: string[]): Promise<void> {
+  installBrowserTransport();
   let parsed: ReturnType<typeof parseArgs>;
   try {
     parsed = parseArgs({

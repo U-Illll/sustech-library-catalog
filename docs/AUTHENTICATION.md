@@ -330,13 +330,21 @@ again. CAS TGC cookies and auth-center cookies are never written to disk.
 | `www.sustech.edu.cn`, `faculty.sustech.edu.cn`, `mirrors.sustech.edu.cn`, `tao.sustech.edu.cn`, `osa.sustech.edu.cn`, `tw.sustech.edu.cn`, `welcome.sustech.edu.cn` | Public web / faculty pages / mirrors / offices | public reads | No session |
 | `child.bb.sustech.edu.cn` | Blackboard cookie-domain edge case | Covered by `bb` cookies | Covered by `bb` cache scope |
 
-By default ehall requests present a browser-consistent fingerprint: a Chrome/Windows
-`User-Agent`, `Accept-Language`, `sec-ch-ua*` Client Hints, `Origin`/`Referer` on POST, and an
-undici dispatcher that applies Chrome-like TLS cipher order, signature algorithms, curves,
-TLS 1.2/1.3 range, and ALPN `h2`/`http/1.1`. Note that Node/OpenSSL still owns TLS extension
-order and GREASE, so exact JA3/JA4 equality with Chrome requires an external uTLS-style
-sidecar. Environment switches:
+By default every CLI HTTP(S) request presents a browser-consistent fingerprint: a
+Chrome/Windows `User-Agent`, `Accept-Language`, `Accept-Encoding` (`gzip, deflate, br`),
+`sec-ch-ua*` Client Hints, `sec-fetch-*` metadata, `Origin`/`Referer` on POST, and a
+deterministic Chrome-like request-header order. A wrapping undici dispatcher rewrites the final
+wire headers (fixing `sec-fetch-mode: navigate` that undici's fetch otherwise overwrites with
+`cors`) and applies Chrome-like TLS cipher order, signature algorithms, curves, TLS 1.2/1.3
+range, and ALPN `h2`/`http/1.1`; when `SUSTECH_PROXY` is set the same TLS options are passed to
+the `ProxyAgent` CONNECT tunnel's `requestTls`. CAS login forms mirror the actual page controls
+(hidden `geolocation`, `submitBtn` on the plain page or `submit=Login3` on the slider page).
+
+Residual limits: Node/OpenSSL still owns TLS extension order and GREASE, and undici owns the
+HTTP/2 SETTINGS frame, so exact JA3/JA4 and HTTP/2-frame equality with Chrome still requires an
+external uTLS-style sidecar. Environment switches:
 
 - `SUSTECH_FINGERPRINT=cli` (or `0|false|off`): restore the plain `sustech-cli` User-Agent,
   no Client Hints, and Node's default TLS/ALPN.
 - `SUSTECH_USER_AGENT`: override only the User-Agent string (fingerprint headers/TLS remain).
+- `SUSTECH_PROXY`: route the browser TLS dispatcher through the given HTTP proxy URL.

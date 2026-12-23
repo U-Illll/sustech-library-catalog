@@ -5,6 +5,7 @@ import { USER_AGENT } from "../core/version.js";
 import type { ServiceAdapter } from "./base.js";
 import { LIBRARY_BOOKING_BASE } from "./library.js";
 import { requestUrl } from "./base.js";
+import { buildCasLoginForm, extractCasExecution } from "../sso/cas-form.js";
 
 const BOOKING_HOST = new URL(LIBRARY_BOOKING_BASE).hostname;
 const BOOKING_FINAL_URL = `${LIBRARY_BOOKING_BASE}/ic/home`;
@@ -223,19 +224,20 @@ export class LibraryBookingSession implements ServiceAdapter {
         status: loginPage.status,
       });
     }
-    const execution = extractExecution(await loginPage.text());
+    const loginPageHtml = await loginPage.text();
+    const execution = extractCasExecution(loginPageHtml) ?? extractExecution(loginPageHtml);
     if (!execution) {
       throw new CliError("CAS login page did not include an execution token.", "CAS_PROTOCOL_ERROR", 1, {
         service: "library-booking",
       });
     }
 
-    const form = new URLSearchParams({
+    const form = buildCasLoginForm(loginPageHtml, {
       username: this.credentials.sid,
       password: this.credentials.password,
       execution,
-      _eventId: "submit",
-      submit: "",
+      fallbackSubmitName: "submit",
+      fallbackSubmitValue: "",
     });
 
     let loginResult = await this.requestRaw(casLoginUrl.toString(), {

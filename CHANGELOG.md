@@ -6,6 +6,13 @@ All notable changes to `sustech-cli` are documented in this file.
 
 ### Added
 
+- Default browser-fingerprint transport for every CLI HTTP(S) service call: a process-wide
+  fetch layer adds Chrome/Windows UA, Client Hints, Accept-Encoding, Fetch metadata, Origin/Referer,
+  canonical request-header order, and a dispatch-level header rewriter; the shared undici
+  dispatcher applies Chrome-like TLS ciphers/sigalgs/curves/TLS1.2-1.3/ALPN h2+http1.1 and
+  supports `SUSTECH_PROXY` via `ProxyAgent.requestTls`. Primo public node:https requests and
+  Primo headers now use the same profile. CAS login forms mirror hidden `geolocation` and the
+  page submit control (`submitBtn` / slider `submit=Login3`).
 - CAS slider CAPTCHA solver (fork): when CAS returns the aj-captcha
   `blockPuzzle` challenge, the CLI fetches `/captcha/api/get`, solves the
   jigsaw offset locally (pure TypeScript PNG decoder + 1D NCC, no external

@@ -389,17 +389,23 @@ test("Primo public adapter uses fixed-host GET requests with legacy-connect TLS 
     },
   );
 
-  assert.deepEqual(observed, {
-    url: "https://sustc.primo.exlibrisgroup.com.cn/primaws/rest/pub/pnxs?vid=86SUSTC_INST%3A86SUSTC&inst=86SUSTC&tab=Everything&scope=MyInst_and_CI&q=any,contains,aspirin&lang=en&sort=rank&limit=1&offset=0",
-    method: "GET",
-    headers: {
-      accept: "application/json",
-      "user-agent": "sustech-cli",
-      referer: "https://sustc.primo.exlibrisgroup.com.cn/discovery/search?vid=86SUSTC_INST%3A86SUSTC",
-    },
-    rejectUnauthorized: true,
-    secureOptions: cryptoConstants.SSL_OP_LEGACY_SERVER_CONNECT,
-  });
+  if (!observed) throw new Error("Primo adapter did not call requestImpl");
+  assert.equal(observed.url, "https://sustc.primo.exlibrisgroup.com.cn/primaws/rest/pub/pnxs?vid=86SUSTC_INST%3A86SUSTC&inst=86SUSTC&tab=Everything&scope=MyInst_and_CI&q=any,contains,aspirin&lang=en&sort=rank&limit=1&offset=0");
+  assert.equal(observed.method, "GET");
+  assert.equal(observed.rejectUnauthorized, true);
+  assert.equal(observed.secureOptions, cryptoConstants.SSL_OP_LEGACY_SERVER_CONNECT);
+  const observedHeaders = new Headers(observed.headers);
+  assert.equal(observedHeaders.get("accept"), "application/json");
+  assert.match(observedHeaders.get("user-agent") ?? "", /Chrome\/141/);
+  assert.ok((observedHeaders.get("accept-language") ?? "").startsWith("zh-CN"));
+  assert.equal(observedHeaders.get("accept-encoding"), "gzip, deflate, br");
+  assert.ok((observedHeaders.get("sec-ch-ua") ?? "").includes("Chromium"));
+  assert.equal(observedHeaders.get("sec-ch-ua-mobile"), "?0");
+  assert.equal(observedHeaders.get("sec-ch-ua-platform"), '"Windows"');
+  assert.equal(observedHeaders.get("sec-fetch-site"), "same-origin");
+  assert.equal(observedHeaders.get("sec-fetch-mode"), "cors");
+  assert.equal(observedHeaders.get("sec-fetch-dest"), "empty");
+  assert.equal(observedHeaders.get("referer"), "https://sustc.primo.exlibrisgroup.com.cn/discovery/search?vid=86SUSTC_INST%3A86SUSTC");
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "application/json");
   assert.equal(response.headers.get("x-primo-fixture"), "1");

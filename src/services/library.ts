@@ -1,7 +1,9 @@
 import { constants as cryptoConstants } from "node:crypto";
 import type { ClientRequest, IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { CliError } from "../core/errors.js";
+import { activeFingerprint, browserTlsOptions } from "../core/fingerprint.js";
 import {
   arrayValue,
   booleanValue,
@@ -28,10 +30,27 @@ const PRIMO_PUBLIC_VID = "86SUSTC_INST:86SUSTC";
 const PRIMO_PUBLIC_INST = "86SUSTC";
 const PRIMO_PUBLIC_TAB = "Everything";
 const PRIMO_PUBLIC_DEFAULT_LIMIT = 10;
-const PRIMO_PUBLIC_DEFAULT_HEADERS = {
-  accept: "application/json, text/plain, */*",
-  "user-agent": "sustech-cli",
-} as const;
+function primoPublicDefaultHeaders(): Record<string, string> {
+  const profile = activeFingerprint();
+  if (!profile) {
+    return {
+      accept: "application/json, text/plain, */*",
+      "user-agent": "sustech-cli",
+    };
+  }
+  return {
+    accept: "application/json, text/plain, */*",
+    "accept-language": profile.acceptLanguage,
+    "accept-encoding": profile.acceptEncoding,
+    "sec-ch-ua": profile.secChUa,
+    "sec-ch-ua-mobile": profile.secChUaMobile,
+    "sec-ch-ua-platform": profile.secChUaPlatform,
+    "sec-fetch-site": "same-origin",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-dest": "empty",
+    "user-agent": profile.userAgent,
+  };
+}
 
 export const LIBRARY_CATALOG_STATUS: ServiceStatus = {
   service: "library-catalog",
@@ -316,6 +335,11 @@ type PrimoPublicRequestImpl = (
     headers: Record<string, string>;
     rejectUnauthorized: true;
     secureOptions: number;
+    ciphers?: string;
+    sigalgs?: string;
+    ecdhCurve?: string;
+    minVersion?: string;
+    maxVersion?: string;
   },
   onResponse: (response: IncomingMessage) => void,
 ) => ClientRequest;
@@ -395,11 +419,19 @@ export function createPrimoPublicAdapter(options: PrimoPublicAdapterOptions = {}
           cleanup();
           resolve(response);
         };
+        const tlsOptions = browserTlsOptions();
         const request = requestImpl(url, {
           method: "GET",
           headers,
           rejectUnauthorized: true,
           secureOptions: cryptoConstants.SSL_OP_LEGACY_SERVER_CONNECT,
+          ...(tlsOptions ? {
+            ciphers: tlsOptions.ciphers,
+            sigalgs: tlsOptions.sigalgs,
+            ecdhCurve: tlsOptions.ecdhCurve,
+            minVersion: tlsOptions.minVersion,
+            maxVersion: tlsOptions.maxVersion,
+          } : {}),
         }, (response) => {
           const chunks: Buffer[] = [];
           response.on("aborted", () => {
@@ -409,7 +441,17 @@ export function createPrimoPublicAdapter(options: PrimoPublicAdapterOptions = {}
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
           });
           response.on("end", () => {
-            succeed(new Response(Buffer.concat(chunks), {
+            let body = Buffer.concat(chunks);
+            try {
+              const encoding = String(response.headers["content-encoding"] ?? "").trim().toLowerCase();
+              if (encoding === "gzip" || encoding === "x-gzip") body = gunzipSync(body);
+              else if (encoding === "br") body = brotliDecompressSync(body);
+              else if (encoding === "deflate") body = inflateSync(body);
+            } catch (error) {
+              fail(new Error(`Primo public response could not be decompressed: ${error instanceof Error ? error.message : String(error)}`));
+              return;
+            }
+            succeed(new Response(body, {
               status: response.statusCode ?? 502,
               headers: normalisePrimoIncomingHeaders(response.headers),
             }));
@@ -1317,13 +1359,14 @@ function normalisePrimoPublicApiUrl(input: string): URL {
 }
 
 function normalisePrimoPublicHeaders(headersInit?: RequestInit["headers"]): Record<string, string> {
-  const output: Record<string, string> = { ...PRIMO_PUBLIC_DEFAULT_HEADERS };
+  const output: Record<string, string> = { ...primoPublicDefaultHeaders() };
   const headers = new Headers(headersInit);
   for (const [name, value] of headers.entries()) {
     const lower = name.toLowerCase();
     const text = value.trim();
     if (!text) continue;
-    if (lower === "accept" || lower === "accept-language" || lower === "user-agent") {
+    if (lower === "accept" || lower === "accept-language" || lower === "user-agent"
+      || lower === "accept-encoding" || lower === "sec-ch-ua" || lower === "sec-ch-ua-mobile" || lower === "sec-ch-ua-platform") {
       output[lower] = text;
       continue;
     }
@@ -1600,7 +1643,7 @@ function primoProtocolError(message: string, raw: unknown): ServiceError {
 
 function primoRequestHeaders(referer: string): RequestInit["headers"] {
   return {
-    ...PRIMO_PUBLIC_DEFAULT_HEADERS,
+    ...primoPublicDefaultHeaders(),
     referer,
   };
 }

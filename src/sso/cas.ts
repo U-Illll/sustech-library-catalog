@@ -6,6 +6,7 @@ import { SessionCache } from "../core/session-cache.js";
 import { CookieJar, type SessionCookie } from "./cookies.js";
 import { decodePng } from "./png.js";
 import { SLIDER_MIN_SCORE, sliderPointPayload, solveSliderPuzzle, type SliderPuzzleResult } from "./cas-slider.js";
+import { buildCasLoginForm, extractCasExecution } from "./cas-form.js";
 
 const CAS_BASE = "https://cas.sustech.edu.cn/cas";
 const CAS_ORIGIN = "https://cas.sustech.edu.cn";
@@ -93,7 +94,7 @@ export class CasSession {
       await this.persistCookies();
       return;
     }
-    const execution = /name=["']execution["']\s+value=["']([^"']+)["']/.exec(page)?.[1];
+    const execution = extractCasExecution(page);
     if (!execution) {
       throw new CliError("CAS login page did not include an execution token.", "CAS_PROTOCOL_ERROR", 1, {
         service: this.config.name,
@@ -116,14 +117,14 @@ export class CasSession {
       captchaVerification = await this.solveSliderChallenge();
     }
 
-    const form = new URLSearchParams({
+    const form = buildCasLoginForm(page, {
       username: this.credentials.sid,
       password: this.credentials.password,
       execution,
-      _eventId: "submit",
+      captchaVerification,
+      fallbackSubmitName: this.config.submitValue === null ? null : "submit",
+      fallbackSubmitValue: this.config.submitValue ?? "提交",
     });
-    if (this.config.submitValue !== null) form.set("submit", this.config.submitValue ?? "提交");
-    if (captchaVerification) form.set("g-recaptcha-response", captchaVerification);
 
     let result = await this.requestRaw(loginUrl, {
       method: "POST",

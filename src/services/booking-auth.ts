@@ -5,6 +5,7 @@ import { SessionCache } from "../core/session-cache.js";
 import { USER_AGENT } from "../core/version.js";
 import { recordValue, stringValue, type ServiceAdapter } from "./base.js";
 import { BOOKING_BASE } from "./booking.js";
+import { buildCasLoginForm, extractCasExecution } from "../sso/cas-form.js";
 
 const CAS_BASE = "https://cas.sustech.edu.cn/cas";
 export const BOOKING_SERVICE_URL = `${BOOKING_BASE}/redirect`;
@@ -107,20 +108,20 @@ export class BookingSession implements ServiceAdapter {
       });
     }
     const page = await loginPage.text();
-    const execution = /name=["']execution["']\s+value=["']([^"']+)["']/.exec(page)?.[1];
+    const execution = extractCasExecution(page);
     if (!execution) {
       throw new CliError("CAS login page did not include an execution token for booking.", "CAS_PROTOCOL_ERROR", 1, {
         service: this.name,
       });
     }
 
-    const form = new URLSearchParams({
+    const form = buildCasLoginForm(page, {
       username: this.credentials.sid,
       password: this.credentials.password,
       execution,
-      _eventId: "submit",
+      fallbackSubmitName: this.submitValue === null ? null : "submit",
+      fallbackSubmitValue: this.submitValue ?? "提交",
     });
-    if (this.submitValue !== null) form.set("submit", this.submitValue);
     let loginResult = await this.requestRaw(loginUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
