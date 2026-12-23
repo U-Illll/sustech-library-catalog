@@ -45,6 +45,7 @@ import { CONSEQUENCES, consequenceByOperation, formatConsequences } from "./core
 import { resolveCredentials, type Credentials } from "./core/credentials.js";
 import { formatDashboard } from "./core/dashboard.js";
 import { CliError, ConfirmationRequiredError } from "./core/errors.js";
+import { validateBlackboardBrowserOptions, type BlackboardBrowserOptions } from "./services/blackboard-browser.js";
 import { assertPathAndParentsAreNotSymlinks } from "./core/local-store.js";
 import {
   DEFAULT_CREDENTIAL_PROFILE,
@@ -56,6 +57,7 @@ import {
   validateCredentialPassword,
   validateCredentialSid,
   validateProfileName,
+  type CredentialStoreOptions,
 } from "./core/keyring.js";
 import {
   inferOutputOptions,
@@ -76,7 +78,7 @@ import {
 import { parseSemester, type Semester } from "./core/semester.js";
 import { CLI_VERSION } from "./core/version.js";
 import { checkForUpdate, installLatest, shouldAutomaticallyCheck } from "./core/update.js";
-import { AcademicCalendar, CalendarClient } from "./calendar/client.js";
+import { AcademicCalendar, CalendarClient, CalendarTerm } from "./calendar/client.js";
 import { formatCalendarDay, formatCalendarTerms } from "./calendar/text.js";
 import type { CalendarLevel } from "./calendar/types.js";
 import {
@@ -449,6 +451,7 @@ Usage:
   sustech auth status [--profile NAME]
   sustech auth logout [--profile NAME]
   sustech auth check [--profile NAME] [--service tis|bb|ws|booking|lib-booking|library-booking|pms] [--credentials-file PATH] [--browser [--interactive]] [--json|--jsonl]
+    Blackboard: --browser-channel chromium|chrome|msedge or --browser-cdp-url LOOPBACK_URL
   sustech calendar terms [--year YYYY] [--calendar-level undergraduate|graduate]
   sustech calendar day [YYYY-MM-DD|--date YYYY-MM-DD] [--calendar-level undergraduate|graduate]
   sustech academic snapshot save --destination PATH [--semester YYYY-YYYY-N] [--include-blackboard] [--overwrite]
@@ -572,7 +575,7 @@ Usage:
   sustech tis courses available [KEYWORD] --round ROUND [--semester YYYY-YYYY-N] [--limit N]
   sustech tis courses detail CODE [--rwh RWH] [--round ROUND] [--semester YYYY-YYYY-N]
   sustech tis enrolled [--semester YYYY-YYYY-N]
-  sustech tis schedule [--semester YYYY-YYYY-N] [--week N|--all]
+  sustech tis schedule [--semester YYYY-YYYY-N] [--week N|--date YYYY-MM-DD|--all]
   sustech tis grades [--semester YYYY-YYYY-N]
   sustech tis exams
   sustech tis timetable CODE... [--semester YYYY-YYYY-N] [--block MON:1-4] [--max N] [--refresh]
@@ -745,6 +748,8 @@ type Values = OutputFlags & {
   reveal?: boolean;
   "include-blackboard"?: boolean;
   browser?: boolean;
+  "browser-channel"?: string;
+  "browser-cdp-url"?: string;
   interactive?: boolean;
   "with-attempts"?: boolean;
   "all-reviews"?: boolean;
@@ -769,6 +774,14 @@ type Values = OutputFlags & {
 
 function brandArt(): string {
   return formatBrandArt(shouldUseBrandColor(process.stdout.isTTY));
+}
+
+function credentialStoreOptionsFromEnv(): CredentialStoreOptions {
+  const encryptedStoreMasterPassword = process.env.SUSTECH_MASTER_PASSWORD;
+  return {
+    encryptedStoreMasterPassword,
+    promptForMasterPassword: encryptedStoreMasterPassword ? undefined : async () => await promptMasterPassword(),
+  };
 }
 
 async function main(argv: string[]): Promise<void> {
@@ -806,7 +819,7 @@ async function main(argv: string[]): Promise<void> {
     }
   }
   if (parsed.positionals.length === 0) {
-    const credentials = await getCredentialStatus(values.profile);
+    const credentials = await getCredentialStatus(values.profile, credentialStoreOptionsFromEnv());
     process.stdout.write(`${formatDashboard({
       version: VERSION,
       runtime: `node ${process.version}`,
@@ -1082,22 +1095,66 @@ async function main(argv: string[]): Promise<void> {
   }
   if (command === "schedule" && operation === undefined) {
     if (values.all && values.week !== undefined) throw usageError("Choose either --week or --all, not both.");
+    if (values.all && values.date !== undefined) throw usageError("Choose either --date or --all, not both.");
+    if (values.date !== undefined && values.week !== undefined) throw usageError("Choose either --date or --week, not both.");
     const semester = parseSemester(values.semester);
     const client = await tisClient(values);
-    const week = values.all
-      ? undefined
-      : values.week === undefined
-        ? await client.currentWeek()
-        : parsePositiveInteger(values.week, 1, "--week");
+    let week: number | undefined;
+    let resolvedDate: string | undefined;
+    if (values.all) {
+      week = undefined;
+    } else if (values.date !== undefined) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(values.date)) {
+        throw usageError("--date must be in YYYY-MM-DD format.");
+      }
+      resolvedDate = values.date;
+      const calendar = await new CalendarClient().loadYear(Number(semester.xn.split("-")[0]), "undergraduate");
+      const term = calendar.terms().find((t: CalendarTerm) => t.snapshot.semester.value === semester.value);
+      if (!term) {
+        throw new CliError(`Calendar term not found for semester ${semester.value}.`, "CALENDAR_TERM_NOT_FOUND", 2);
+      }
+      week = term.weekOf(resolvedDate);
+      if (week === 0) {
+        throw new CliError(`Date ${resolvedDate} is not within the teaching period of ${semester.value}.`, "DATE_OUT_OF_SEMESTER", 2);
+      }
+    } else if (values.week === undefined) {
+      week = await client.currentWeek();
+    } else {
+      week = parsePositiveInteger(values.week, 1, "--week");
+    }
     if (week !== undefined && week > 36) throw usageError("--week must be between 1 and 36.");
-    const entries = await client.schedule(semester, week);
-    const data = { semester, ...(week !== undefined ? { week } : {}), entries, total: entries.length };
+    let entries = await client.schedule(semester, week);
+    
+    if (week !== undefined) {
+      const calendar = await new CalendarClient().loadYear(Number(semester.xn.split("-")[0]), "undergraduate");
+      const term = calendar.terms().find((t: CalendarTerm) => t.snapshot.semester.value === semester.value);
+      if (term) {
+        const { enrichScheduleEntriesWithDatetimes } = await import("./tis/client.js");
+        entries = enrichScheduleEntriesWithDatetimes(entries, {
+          teachingStartDate: term.snapshot.teachingStart,
+          week,
+        });
+      }
+    }
+    
+    const data = {
+      semester,
+      ...(week !== undefined ? { week } : {}),
+      ...(resolvedDate ? { date: resolvedDate } : {}),
+      entries,
+      total: entries.length,
+    };
     writeSuccess({
       command: "tis schedule",
       data,
       text: formatScheduleEntries(semester, entries, week),
       items: entries,
-      summary: { semester: semester.value, ...(week !== undefined ? { week } : {}), total: entries.length },
+      summary: {
+        semester: semester.value,
+        ...(week !== undefined ? { week } : {}),
+        ...(resolvedDate ? { date: resolvedDate } : {}),
+        total: entries.length,
+      },
     }, output);
     return;
   }
@@ -2166,6 +2223,7 @@ async function main(argv: string[]): Promise<void> {
 async function runAuth(positionals: readonly string[], values: Values, output: OutputOptions): Promise<void> {
   const [, command, operation] = positionals;
   if (operation !== undefined) throw usageError(`Unknown command: ${positionals.join(" ")}`);
+  const credentialStoreOptions = credentialStoreOptionsFromEnv();
 
   if (command === "login") {
     const environmentProfile = process.env.SUSTECH_PROFILE?.trim() || undefined;
@@ -2175,12 +2233,7 @@ async function runAuth(positionals: readonly string[], values: Values, output: O
       throw usageError("--password-stdin requires --sid so stdin contains only the password.");
     }
 
-    const masterPasswordEnv = process.env.SUSTECH_MASTER_PASSWORD;
-    const promptForMasterPassword = masterPasswordEnv ? undefined : async () => await promptMasterPassword();
-    const backend = await getCredentialBackendStatus({
-      encryptedStoreMasterPassword: masterPasswordEnv,
-      promptForMasterPassword,
-    });
+    const backend = await getCredentialBackendStatus(credentialStoreOptions);
     if (!backend.available) {
       throw new CliError(
         backend.reason ?? "No secure system credential store is available.",
@@ -2197,11 +2250,8 @@ async function runAuth(positionals: readonly string[], values: Values, output: O
     const password = validateCredentialPassword(
       values["password-stdin"] ? await readPasswordFromStdin() : await promptHiddenPassword(),
     );
-    const authenticated = await authenticateCredentials({ sid, password, source: "interactive" }, service);
-    const stored = await saveStoredCredentials({ profile, sid, password }, {
-      encryptedStoreMasterPassword: masterPasswordEnv,
-      promptForMasterPassword,
-    });
+    const authenticated = await authenticateCredentials({ sid, password, source: "interactive", profile }, service);
+    const stored = await saveStoredCredentials({ profile, sid, password }, credentialStoreOptions);
     const identity = authenticated.identity ? `\nIdentity: ${authenticated.identity}` : "";
     writeSuccess({
       command: "auth login",
@@ -2222,7 +2272,7 @@ async function runAuth(positionals: readonly string[], values: Values, output: O
   }
 
   if (command === "status") {
-    const status = await getCredentialStatus(values.profile);
+    const status = await getCredentialStatus(values.profile, credentialStoreOptions);
     const availability = status.credentialAvailable ? "ready" : status.configured ? "secret missing or locked" : "not configured";
     const remediation = status.remediation ? `\n${status.remediation}` : "";
     writeSuccess({
@@ -2239,7 +2289,7 @@ async function runAuth(positionals: readonly string[], values: Values, output: O
   }
 
   if (command === "logout") {
-    const result = await deleteStoredCredentials(values.profile);
+    const result = await deleteStoredCredentials(values.profile, credentialStoreOptions);
     writeSuccess({
       command: "auth logout",
       data: result,
@@ -2256,10 +2306,13 @@ async function runAuth(positionals: readonly string[], values: Values, output: O
     const credentialsStored = result.credentialSource === "system-keyring";
     const data = { ...result, service, credentialsStored };
     const identity = result.identity ? `\nIdentity: ${result.identity}` : "";
+    const sessionNote = result.sessionCached === undefined ? "" : result.sessionCached
+      ? "\nSession cached for subsequent Blackboard commands."
+      : "\nSession cache unavailable; this login is session-only.";
     writeSuccess({
       command: "auth check",
       data,
-      text: `${service.toUpperCase()} ${formatAuthCheck(result.credentialSource, credentialsStored)}${identity}`,
+      text: `${service.toUpperCase()} ${formatAuthCheck(result.credentialSource, credentialsStored)}${identity}${sessionNote}`,
     }, output);
     return;
   }
@@ -2268,6 +2321,7 @@ async function runAuth(positionals: readonly string[], values: Values, output: O
 }
 
 async function runDoctor(values: Values, output: OutputOptions): Promise<void> {
+  const browserOptions = selectedBlackboardBrowserOptions(values);
   const services = doctorServices(values.service);
   if (values.browser && !values.live) {
     throw usageError("--browser requires --live for doctor.");
@@ -2279,7 +2333,7 @@ async function runDoctor(values: Values, output: OutputOptions): Promise<void> {
     throw usageError("--browser is currently supported only when doctor includes Blackboard.");
   }
   const backend = await getCredentialBackendStatus();
-  const profile = await getCredentialStatus(values.profile);
+  const profile = await getCredentialStatus(values.profile, credentialStoreOptionsFromEnv());
   const liveResults: DoctorLiveResult[] = [];
   let credentialSource: string | undefined = values.browser && services.length === 1 && services[0] === "bb"
     ? "browser-session"
@@ -2304,7 +2358,7 @@ async function runDoctor(values: Values, output: OutputOptions): Promise<void> {
     for (const service of services) {
       try {
         const result = service === "bb" && values.browser
-          ? await authenticateBlackboardBrowserSession({ interactive: values.interactive })
+          ? await authenticateBlackboardBrowserSession(browserOptions)
           : await authenticateCredentials(await liveCredentials(), service);
         liveResults.push({
           service,
@@ -2349,7 +2403,9 @@ async function checkAuthentication(
   identity?: string;
   profile?: string;
   credentialBackend?: string;
+  sessionCached?: boolean;
 }> {
+  const browserOptions = selectedBlackboardBrowserOptions(values);
   if (values.interactive && !values.browser) {
     throw usageError("--interactive requires --browser for Blackboard auth checks.");
   }
@@ -2357,7 +2413,13 @@ async function checkAuthentication(
     if (service !== "bb") {
       throw usageError("--browser is currently supported only for Blackboard auth checks.");
     }
-    return authenticateBlackboardBrowserSession({ interactive: values.interactive });
+    let credentials: Credentials | undefined;
+    try {
+      credentials = await resolvedCredentials(values);
+    } catch (error) {
+      if (!(error instanceof CliError) || error.code !== "CREDENTIALS_REQUIRED") throw error;
+    }
+    return authenticateBlackboardBrowserSession({ ...browserOptions, credentials });
   }
   const credentials = await resolvedCredentials(values);
   const result = await authenticateCredentials(credentials, service);
@@ -2366,6 +2428,19 @@ async function checkAuthentication(
     ...(credentials.profile ? { profile: credentials.profile } : {}),
     ...(credentials.backend ? { credentialBackend: credentials.backend } : {}),
   };
+}
+
+function selectedBlackboardBrowserOptions(values: Values): BlackboardBrowserOptions {
+  if ((values["browser-channel"] !== undefined || values["browser-cdp-url"] !== undefined) && !values.browser) {
+    throw usageError("--browser-channel and --browser-cdp-url require --browser.");
+  }
+  const options: BlackboardBrowserOptions = {
+    interactive: values.interactive,
+    channel: values["browser-channel"] as BlackboardBrowserOptions["channel"],
+    cdpUrl: values["browser-cdp-url"],
+  };
+  validateBlackboardBrowserOptions(options);
+  return options;
 }
 
 async function authenticateCredentials(
@@ -2399,10 +2474,14 @@ async function authenticatedCasService(
 }
 
 async function resolvedCredentials(values: Values): Promise<Credentials> {
-  return resolveCredentials({
+  const credentials = await resolveCredentials({
     credentialsFile: values["credentials-file"],
     profile: values.profile,
   });
+  return {
+    ...credentials,
+    profile: credentials.profile ?? validateProfileName(values.profile ?? (process.env.SUSTECH_PROFILE?.trim() || DEFAULT_CREDENTIAL_PROFILE)),
+  };
 }
 
 async function casServiceAdapter(values: Values, service: "bb" | "ws"): Promise<ServiceAdapter> {
@@ -4445,13 +4524,14 @@ async function runBlackboard(
   const command = positionals[1];
   if (command === "calendar-link" && positionals.length === 3) {
     const operation = positionals[2];
+    const credentialStoreOptions = credentialStoreOptionsFromEnv();
     if (operation === "set") {
       if (values["url-stdin"] !== true) {
         throw usageError("bb calendar-link set requires --url-stdin so the private feed token is not placed in shell history.");
       }
       const url = await readCalendarLinkFromStdin();
       const verified = await fetchBlackboardCalendarFeed(url);
-      const saved = await saveBlackboardCalendarLink({ profile: values.profile, url });
+      const saved = await saveBlackboardCalendarLink({ profile: values.profile, url }, credentialStoreOptions);
       writeSuccess({
         command: "bb calendar-link set",
         data: {
@@ -4471,7 +4551,7 @@ async function runBlackboard(
       return;
     }
     if (operation === "show") {
-      const stored = await loadBlackboardCalendarLink(values.profile);
+      const stored = await loadBlackboardCalendarLink(values.profile, credentialStoreOptions);
       const reveal = values.reveal === true;
       writeSuccess({
         command: "bb calendar-link show",
@@ -4493,7 +4573,7 @@ async function runBlackboard(
       return;
     }
     if (operation === "fetch") {
-      const feed = await fetchStoredBlackboardCalendarFeed({ profile: values.profile });
+      const feed = await fetchStoredBlackboardCalendarFeed({ profile: values.profile, keyring: credentialStoreOptions });
       if (values.destination) {
         const written = await writeIcsFile(feed.content, values.destination, { overwrite: values.overwrite === true });
         writeSuccess({
@@ -4525,7 +4605,7 @@ async function runBlackboard(
       return;
     }
     if (operation === "delete") {
-      const removed = await deleteBlackboardCalendarLink(values.profile);
+      const removed = await deleteBlackboardCalendarLink(values.profile, credentialStoreOptions);
       writeSuccess({
         command: "bb calendar-link delete",
         data: removed,

@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { CliError } from "./errors.js";
 import { EncryptedStore } from "./encrypted-store.js";
 import { defaultConfigDirectory } from "./local-store.js";
+import { clearSessionCaches } from "./session-cache.js";
 
 export const DEFAULT_CREDENTIAL_PROFILE = "default";
 export const SUSTECH_CREDENTIAL_SERVICE = "cn.edu.sustech.cli.cas";
@@ -67,7 +68,7 @@ export interface CredentialProfileStatus {
   persistent: boolean;
   storedAt?: string;
   profiles: string[];
-  reasonCode?: "CREDENTIAL_STORE_ERROR" | "CREDENTIAL_STORE_TIMEOUT";
+  reasonCode?: "CREDENTIAL_STORE_ERROR" | "CREDENTIAL_STORE_TIMEOUT" | "MASTER_PASSWORD_REQUIRED" | "MASTER_PASSWORD_INVALID";
   reason?: string;
   remediation?: string;
 }
@@ -165,9 +166,17 @@ export async function saveStoredCredentials(
 
   const account = existing?.account ?? credentialAccount(profile, sid);
   let previousPassword: string | undefined;
-  let secretTouched = false;
+  let previousReadable = false;
   try {
     previousPassword = await store.get(account);
+    previousReadable = true;
+  } catch {
+    // The old item may be protected by an ACL that no longer trusts this
+    // interpreter (for example after a Node/Homebrew upgrade). A fresh login
+    // must still be able to replace it, so carry on without a rollback baseline.
+  }
+  let secretTouched = false;
+  try {
     await store.set(account, password);
     secretTouched = true;
     const verifiedPassword = await store.get(account);
@@ -181,7 +190,7 @@ export async function saveStoredCredentials(
       );
     }
   } catch (error) {
-    if (secretTouched && !await restoreSecret(store, account, previousPassword)) {
+    if (secretTouched && previousReadable && !await restoreSecret(store, account, previousPassword)) {
       throw credentialRollbackError("save", store.backend);
     }
     throw storeAccessError("credentials", "write", store.backend, error);
@@ -217,6 +226,7 @@ export async function deleteStoredCredentials(
   const config = await readCredentialConfig(options);
   const profile = selectedProfile(requestedProfile, options.env);
   const existing = config.profiles[profile];
+  await clearSessionCaches(profile, credentialConfigDirectory(options));
   if (!existing) return { profile, removed: false, backend: "unavailable" };
 
   const resolution = await resolveBackendForNamespace(options, CREDENTIAL_SECRET_NAMESPACE);
@@ -482,9 +492,6 @@ async function resolveMacosKeychain(
   const timeoutMs = credentialCommandTimeoutMs(options);
   try {
     await access(executable, constants.X_OK);
-    const { AsyncEntry } = await import("@napi-rs/keyring");
-    // Construction initializes the native Security-framework store without reading or writing a credential.
-    new AsyncEntry(namespace.service, "availability-probe");
     const store: SecretStore = {
       backend,
       persistent: true,
@@ -492,20 +499,30 @@ async function resolveMacosKeychain(
         return await macosCredentialExists(executable, namespace.service, account, env, timeoutMs);
       },
       async get(account) {
-        const password = await new AsyncEntry(namespace.service, account).getPassword() ?? undefined;
-        if (password !== undefined) return password;
-        if (!await macosCredentialExists(executable, namespace.service, account, env, timeoutMs)) return undefined;
-        throw new Error("macOS Keychain item exists, but its secret could not be read.");
+        const result = await runCredentialCommand(executable, [
+          "find-generic-password", "-s", namespace.service, "-a", account, "-w",
+        ], undefined, env, timeoutMs);
+        if (macosItemNotFound(result)) return undefined;
+        if (result.code !== 0) throw macosKeychainCommandError("read", result);
+        return result.stdout.replace(/\r?\n$/, "") || undefined;
       },
       async set(account, password) {
-        await new AsyncEntry(namespace.service, account).setPassword(password);
+        // Trust the stable system helper this backend already uses instead of
+        // the Node interpreter. Otherwise macOS binds the item to the Homebrew
+        // Node path that created it, and every Node upgrade makes later
+        // invocations prompt for the login password again.
+        const result = await runCredentialCommand(executable, [
+          "add-generic-password", "-U", "-T", executable, "-s", namespace.service, "-a", account, "-w",
+        ], `${password}\n${password}\n`, env, timeoutMs);
+        if (result.code !== 0) throw macosKeychainCommandError("write", result);
       },
       async delete(account) {
-        const deleted = await new AsyncEntry(namespace.service, account).deleteCredential();
-        if (await macosCredentialExists(executable, namespace.service, account, env, timeoutMs)) {
-          throw new Error("macOS Keychain delete could not be verified.");
-        }
-        return deleted;
+        const result = await runCredentialCommand(executable, [
+          "delete-generic-password", "-s", namespace.service, "-a", account,
+        ], undefined, env, timeoutMs);
+        if (macosItemNotFound(result)) return false;
+        if (result.code !== 0) throw macosKeychainCommandError("delete", result);
+        return true;
       },
     };
     return { backend, available: true, persistent: true, store };
@@ -515,7 +532,7 @@ async function resolveMacosKeychain(
       available: false,
       persistent: true,
       reason: safeStoreReason(error),
-      remediation: "Reinstall sustech-cli so its native keyring package matches this macOS system and CPU.",
+      remediation: "Unlock the login keychain in the current graphical session, then retry.",
     };
   }
 }
@@ -538,6 +555,16 @@ async function macosCredentialExists(
 function macosItemNotFound(result: { code: number; stderr: string }): boolean {
   return result.code === 44
     && /(?:specified item could not be found|errSecItemNotFound|-25300)/i.test(result.stderr);
+}
+
+function macosKeychainCommandError(
+  action: "read" | "write" | "delete",
+  result: { code: number; stderr: string },
+): Error {
+  const detail = result.stderr.trim().split("\n")[0];
+  return new Error(
+    `macOS Keychain ${action} failed (security exit ${result.code})${detail ? `: ${detail}` : ""}.`,
+  );
 }
 
 async function resolveWindowsCredentialManager(namespace: SecretNamespace): Promise<BackendResolution> {
@@ -638,7 +665,12 @@ async function resolveLinuxEncryptedFile(
     if (options.promptForMasterPassword) {
       return await options.promptForMasterPassword();
     }
-    throw new Error("Encrypted credential store requires a master password, but no password provider was configured.");
+    throw new CliError(
+      "Encrypted credential store requires a master password. Set SUSTECH_MASTER_PASSWORD or run interactively.",
+      "MASTER_PASSWORD_REQUIRED",
+      2,
+      { backend: "linux-encrypted-file" },
+    );
   };
 
   const encryptedStore = new EncryptedStore({ storePath, getMasterPassword });
@@ -779,6 +811,9 @@ function requireMatchingStore(resolution: BackendResolution, expected: Credentia
 }
 
 function storeAccessError(subject: string, operation: string, backend: CredentialBackend, error: unknown): CliError {
+  if (error instanceof CliError && (error.code === "MASTER_PASSWORD_REQUIRED" || error.code === "MASTER_PASSWORD_INVALID")) {
+    return error;
+  }
   return new CliError(
     `Could not ${operation} ${subject} using ${backend}.`,
     "CREDENTIAL_STORE_ERROR",
@@ -882,10 +917,16 @@ function safeStoreReason(error: unknown): string {
     : "The operating-system credential store rejected or could not complete the request.";
 }
 
-function credentialStatusReasonCode(error: unknown): "CREDENTIAL_STORE_ERROR" | "CREDENTIAL_STORE_TIMEOUT" {
-  return error && typeof error === "object" && "code" in error && error.code === "CREDENTIAL_STORE_TIMEOUT"
-    ? "CREDENTIAL_STORE_TIMEOUT"
-    : "CREDENTIAL_STORE_ERROR";
+function credentialStatusReasonCode(
+  error: unknown,
+): "CREDENTIAL_STORE_ERROR" | "CREDENTIAL_STORE_TIMEOUT" | "MASTER_PASSWORD_REQUIRED" | "MASTER_PASSWORD_INVALID" {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = error.code;
+    if (code === "CREDENTIAL_STORE_TIMEOUT") return "CREDENTIAL_STORE_TIMEOUT";
+    if (code === "MASTER_PASSWORD_REQUIRED") return "MASTER_PASSWORD_REQUIRED";
+    if (code === "MASTER_PASSWORD_INVALID") return "MASTER_PASSWORD_INVALID";
+  }
+  return "CREDENTIAL_STORE_ERROR";
 }
 
 function storeRemediation(error: unknown): string | undefined {

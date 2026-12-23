@@ -4,8 +4,25 @@ All notable changes to `sustech-cli` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS Keychain credentials no longer prompt for the login password on every
+  command after a Node/Homebrew upgrade. The stored item now trusts the stable
+  `/usr/bin/security` helper instead of the Node interpreter that created it,
+  and `auth login` can replace an item whose ACL no longer permits reads.
+
+## [0.13.0] - 2026-10-19
+
 ### Added
 
+- Blackboard commands reuse an encrypted local cookie cache across processes,
+  validate the selected account before reuse, and sign in again when it expires.
+  A manual `auth check --service bb --browser --interactive` can seed the cache
+  for an existing credential profile. `auth logout` clears that profile's cached
+  sessions; write requests are never replayed after session expiry.
+- Select Chrome, Edge, or Chromium for browser login, or reuse an existing
+  loopback CDP browser session with `auth check --service bb --browser
+  --browser-cdp-url URL`. Existing tabs and the browser remain open.
 - Check the official npm release once per day in interactive terminals and ask
   before updating. Add `sustech update [--yes]` for an explicit check or
   confirmed install, while keeping CI, pipes, JSON, and JSONL prompt-free.
@@ -15,6 +32,20 @@ All notable changes to `sustech-cli` are documented in this file.
   headless servers, containers, and CI environments without requiring a desktop
   D-Bus session or `secret-tool`. The encrypted store requires a master password
   on first use and never stores credentials in plaintext.
+- `tis schedule` now supports `--date YYYY-MM-DD` to query a specific date's
+  schedule, resolving the teaching week from the academic calendar automatically.
+  The `today` behavior uses `--date` with the current Shanghai date internally.
+- Personal schedule entries from week-specific queries (`tis schedule --week N`,
+  `--date YYYY-MM-DD`, or current-week default) now include full ISO-8601
+  timestamps: `startAt` / `endAt` in Asia/Shanghai time (e.g.
+  `2026-09-15T14:00:00+08:00`) combining class date with period-based clock
+  times. The existing `periodStart` / `periodEnd` fields remain for
+  compatibility. Catalog `schedule[]` slots lack concrete dates and retain
+  period fields only. The official SUSTech period→clock mapping is documented in
+  `docs/ARCHITECTURE.md` so agents and humans share one source of truth.
+- Schedule entries with multiple rooms (e.g. "505, 506") now populate a
+  structured `rooms` array when parseable, while keeping the primary `room`
+  field for compatibility.
 
 ### Changed
 
@@ -22,6 +53,11 @@ All notable changes to `sustech-cli` are documented in this file.
   Secret Service is unavailable. Instead, it automatically uses the encrypted
   file backend at `~/.config/sustech-cli/encrypted-credentials/` with file
   mode `0600`.
+- Credential unlock failures now use stable, machine-readable error codes:
+  `MASTER_PASSWORD_REQUIRED` (missing master password for encrypted-file backend)
+  and `MASTER_PASSWORD_INVALID` (decryption failed). Remediation messages
+  consistently mention `SUSTECH_MASTER_PASSWORD` or interactive unlock across
+  `auth status`, `doctor`, and actual credential reads.
 
 ## [0.12.1] - 2026-09-12
 

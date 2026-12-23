@@ -1,4 +1,5 @@
 import { CliError } from "../core/errors.js";
+import { normaliseHttpsBase, resolveHttpsBase } from "../core/raw-base.js";
 import { USER_AGENT } from "../core/version.js";
 import {
   collapseWhitespace,
@@ -13,7 +14,16 @@ export const ONLINE_SITE_ORIGIN = "https://sustech.online";
 export const ONLINE_REPO_OWNER = "SUSTech-CRA";
 export const ONLINE_REPO_NAME = "sustech-online-ng";
 export const ONLINE_REPO_BRANCH = "master";
-export const ONLINE_RAW_ORIGIN = "https://raw.githubusercontent.com";
+const DEFAULT_ONLINE_RAW_BASE = `https://raw.githubusercontent.com/${ONLINE_REPO_OWNER}/${ONLINE_REPO_NAME}/${ONLINE_REPO_BRANCH}`;
+
+export function onlineRawBase(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveHttpsBase("SUSTECH_ONLINE_RAW_BASE", DEFAULT_ONLINE_RAW_BASE, "ONLINE_RAW_BASE_INVALID", env);
+}
+
+export const ONLINE_RAW_BASE = normaliseHttpsBase(process.env.SUSTECH_ONLINE_RAW_BASE) ?? DEFAULT_ONLINE_RAW_BASE;
+const ONLINE_RAW_BASE_URL = new URL(ONLINE_RAW_BASE);
+export const ONLINE_RAW_ORIGIN = ONLINE_RAW_BASE_URL.origin;
+export const ONLINE_RAW_BASE_PATH = `${ONLINE_RAW_BASE_URL.pathname.replace(/\/+$/, "")}/`;
 export const ONLINE_TALKS_INDEX_REPO_PATH = "docs/study/talks/README.md";
 export const ONLINE_TALKS_DIRECTORY_REPO_PATH = "docs/study/talks";
 export const ONLINE_CONTACT_REPO_PATH = "docs/contact/README.md";
@@ -95,7 +105,7 @@ export function buildOnlineProvenance(
 export function onlineRawUrl(repoPath: string): string {
   assertAllowedOnlineRepoPath(repoPath);
   const segments = repoPath.split("/").map((segment) => encodeURIComponent(segment));
-  return `${ONLINE_RAW_ORIGIN}/${ONLINE_REPO_OWNER}/${ONLINE_REPO_NAME}/${ONLINE_REPO_BRANCH}/${segments.join("/")}`;
+  return `${onlineRawBase()}/${segments.join("/")}`;
 }
 
 export function onlineSiteUrl(sitePath: string): string {
@@ -387,8 +397,7 @@ function validateFetchedUrl(value: string, expected: string, kind: "raw" | "site
     });
   }
   if (kind === "raw") {
-    const expectedPrefix = `/${ONLINE_REPO_OWNER}/${ONLINE_REPO_NAME}/${ONLINE_REPO_BRANCH}/docs/`;
-    if (url.origin !== ONLINE_RAW_ORIGIN || !url.pathname.startsWith(expectedPrefix)) {
+    if (url.origin !== ONLINE_RAW_ORIGIN || !url.pathname.startsWith(`${ONLINE_RAW_BASE_PATH}docs/`)) {
       throw new CliError("The fetched SUSTech Online source escaped the raw allowlist.", "ONLINE_SOURCE_NOT_ALLOWED", 2, {
         sourceUrl: value,
       });
