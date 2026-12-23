@@ -230,6 +230,8 @@ import {
   formatSyjySubmitOutcome,
   formatSyjySubmitPreview,
 } from "./syjy/text.js";
+import { EcardClient, ecardCasConfig, ecardRechargeUrl } from "./ecard/client.js";
+import { formatEcardAccount, formatEcardBills } from "./ecard/text.js";
 import { ClubClient } from "./club/client.js";
 import { formatClubAdvisors, formatClubInfo, formatClubList, formatClubMembers, formatClubMine, formatClubWriteOutcome, formatClubWritePreview, maskEmail, maskPhone } from "./club/text.js";
 import {
@@ -678,6 +680,9 @@ Usage:
   sustech syjy register apply --kclxid KCLXID [--xsid SID] [--sjlx 1|2] [--sjts DAYS] [--xnsjnr CODE] [--xwsjnr CODE] [--content TEXT] [--wid WID] --confirm
   sustech syjy submit preview --assignment WID --file PATH [--filename NAME] [--credentials-file PATH]
   sustech syjy submit apply --assignment WID --file PATH [--filename NAME] --confirm
+  sustech ecard balance [--credentials-file PATH]
+  sustech ecard bills [--credentials-file PATH]
+  sustech ecard recharge-url [--amount N]
 
 Output:
   Text is the default for people. Agents should pass --json; bulk consumers can pass --jsonl.
@@ -703,6 +708,7 @@ type Values = OutputFlags & {
   "course-id"?: string;
   rwh?: string;
   bid?: string;
+  amount?: string;
   confirm?: boolean;
   week?: string;
   all?: boolean;
@@ -1006,6 +1012,10 @@ async function main(argv: string[]): Promise<void> {
   }
   if (group === "syjy") {
     await runSyjy(parsed.positionals, values, output);
+    return;
+  }
+  if (group === "ecard") {
+    await runEcard(parsed.positionals, values, output);
     return;
   }
   if (group === "calendar") {
@@ -3321,6 +3331,52 @@ async function runSyjy(
   }
 
   throw usageError("Usage: sustech syjy courses | registrations | assignments | submissions | materials | profile | seats | eligibility | register preview|apply | submit preview|apply ...");
+}
+
+async function runEcard(
+  positionals: string[],
+  values: Values,
+  output: ReturnType<typeof resolveOutputOptions>,
+): Promise<void> {
+  const command = positionals[1];
+  if (command === "recharge-url" && positionals.length === 2) {
+    const raw = typeof values.amount === "string" ? values.amount.trim() : "";
+    const amount = raw === "" ? 0 : Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) throw usageError("--amount must be a non-negative number.");
+    const url = ecardRechargeUrl(amount);
+    writeSuccess({
+      command: "ecard recharge-url",
+      data: { amount, url, channel: "wechat" },
+      text: [`Campus card · 充值链接（金额 ${amount} 元）`, url, "只能在微信客户端内打开；普通浏览器会停在微信授权页。"].join("\n"),
+    }, output);
+    return;
+  }
+  if (command === "balance" && positionals.length === 2) {
+    const credentials = await resolvedCredentials(values);
+    const session = new CasSession(credentials, ecardCasConfig(credentials.sid));
+    const account = await new EcardClient(session).account();
+    writeSuccess({
+      command: "ecard balance",
+      data: account,
+      text: formatEcardAccount(account),
+      summary: { balance: account.balanceValue },
+    }, output);
+    return;
+  }
+  if (command === "bills" && positionals.length === 2) {
+    const credentials = await resolvedCredentials(values);
+    const session = new CasSession(credentials, ecardCasConfig(credentials.sid));
+    const bills = await new EcardClient(session).bills();
+    writeSuccess({
+      command: "ecard bills",
+      data: { total: bills.length, bills },
+      text: formatEcardBills(bills),
+      items: bills,
+      summary: { total: bills.length },
+    }, output);
+    return;
+  }
+  throw usageError("Usage: sustech ecard balance | bills | recharge-url [--amount N] [--credentials-file PATH]");
 }
 
 async function runCalendar(

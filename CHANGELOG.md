@@ -6,6 +6,12 @@ All notable changes to `sustech-cli` are documented in this file.
 
 ### Added
 
+- 校园卡（一卡通）只读命令，端口自 sustech-mobile 的 Kotlin 源码（EcardApi.kt）：
+  `ecard balance [--credentials-file PATH]`（姓名/学工号/账户余额/学校/专业/班级）、
+  `ecard bills [--credentials-file PATH]`（消费流水，跳过页面内联 script 模板）、
+  `ecard recharge-url [--amount N]`（只生成微信内打开的充值链接，不发请求）。
+  CAS 服务为 `https://campuscard.sustech.edu.cn/epay/j_spring_cas_security_check`；
+  `CasServiceConfig.sessionCache` 新增 `validateText` 支持 HTML 会话缓存（无须每发登录）。
 - Default browser-fingerprint transport for every CLI HTTP(S) service call: a process-wide
   fetch layer adds Chrome/Windows UA, Client Hints, Accept-Encoding, Fetch metadata, Origin/Referer,
   canonical request-header order, and a dispatch-level header rewriter; the shared undici

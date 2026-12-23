@@ -158,6 +158,7 @@ export const CLI_PARSE_OPTIONS = {
   content: { type: "string" },
   assignment: { type: "string" },
   filename: { type: "string" },
+  amount: { type: "string" },
 } as const;
 
 export type CliOptionName = keyof typeof CLI_PARSE_OPTIONS;
@@ -377,4 +378,7 @@ export const COMMAND_OPTIONS: Readonly<Record<string, readonly CliOptionName[]>>
   "syjy register apply": ["credentials-file", "kclxid", "xsid", "sjlx", "sjts", "xnsjnr", "xwsjnr", "content", "wid", "confirm"],
   "syjy submit preview": ["credentials-file", "assignment", "file", "filename"],
   "syjy submit apply": ["credentials-file", "assignment", "file", "filename", "confirm"],
+  "ecard balance": ["credentials-file"],
+  "ecard bills": ["credentials-file"],
+  "ecard recharge-url": ["amount"],
 };

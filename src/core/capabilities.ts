@@ -213,6 +213,9 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("syjy register apply", "Submit one 书院教育 course-project registration (报名立项) to ehall and read it back.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
   capability("syjy submit preview", "Resolve one 书院教育 assignment row and print the exact upload/submit plan without uploading anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
   capability("syjy submit apply", "Upload one assignment file and record it as the 书院教育 assignment submission, then read it back.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("ecard balance", "Read the campus card (一卡通) account summary including the current balance.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("ecard bills", "Read the campus card (一卡通) transaction list.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("ecard recharge-url", "Build the WeChat-only campus card recharge link, optionally with a preset amount, without contacting any service.", "read", { network: false, status: "preview" }),
 ] as const;
 
 function capability(

@@ -27,6 +27,8 @@ export interface CasServiceConfig {
     configDir?: string;
     /** Custom payload check; when omitted the upstream `/users/me` `userName` rule applies. */
     validate?: (payload: unknown) => boolean;
+    /** HTML/text session check for non-JSON services (e.g. the campus card H5 pages). */
+    validateText?: (text: string) => boolean;
   };
 }
 
@@ -254,6 +256,8 @@ export class CasSession {
       });
     }
     if (!response.ok) return false;
+    const validateText = this.config.sessionCache!.validateText;
+    if (validateText) return validateText(await response.text());
     const customValidate = this.config.sessionCache!.validate;
     if (customValidate) {
       let payload: unknown;
