@@ -1,5 +1,6 @@
 import type { Credentials } from "../core/credentials.js";
 import { CliError } from "../core/errors.js";
+import { SessionCache } from "../core/session-cache.js";
 import { USER_AGENT } from "../core/version.js";
 import type { ServiceAdapter } from "./base.js";
 import { LIBRARY_BOOKING_BASE } from "./library.js";
@@ -45,6 +46,8 @@ type LibraryMutationPath = "/ic-web/reserve" | "/ic-web/reserve/delete";
 export interface LibraryBookingSessionOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Opt-in encrypted `ic-cookie` cache (same AES-256-GCM SessionCache used by the CAS session). */
+  sessionCache?: { configDir?: string };
 }
 
 class CookieJar {
@@ -87,12 +90,47 @@ class CookieJar {
   public has(name: string, host = BOOKING_HOST): boolean {
     return [...this.cookies.values()].some((cookie) => cookie.name === name && domainMatches(host, cookie.domain));
   }
+
+  public clear(): void {
+    this.cookies.clear();
+  }
+
+  public snapshot(url: URL): Cookie[] {
+    // Persist only cookies scoped to the library-booking service host (never CAS or auth-center cookies).
+    return [...this.cookies.values()]
+      .filter((cookie) => isServiceCookieDomain(url.hostname, cookie.domain))
+      .map((cookie) => ({ name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path }));
+  }
+
+  public restore(value: unknown, url: URL): boolean {
+    if (!Array.isArray(value) || value.length === 0 || value.length > 20) return false;
+    const restored: Array<[string, Cookie]> = [];
+    for (const item of value) {
+      if (!isRecord(item)) return false;
+      const { name, value: cookieValue, domain, path } = item;
+      if (typeof name !== "string" || !/^[!#$%&'*+.^_`|~\w-]+$/.test(name)) return false;
+      if (typeof cookieValue !== "string" || /[;\r\n]/.test(cookieValue)) return false;
+      if (typeof domain !== "string" || !isServiceCookieDomain(url.hostname, domain)) return false;
+      if (typeof path !== "string" || !path.startsWith("/")) return false;
+      restored.push([`${name}|${domain}|${path}`, { name, value: cookieValue, domain, path }]);
+    }
+    this.cookies.clear();
+    for (const [key, cookie] of restored) this.cookies.set(key, cookie);
+    return true;
+  }
+}
+
+function isServiceCookieDomain(host: string, domain: string): boolean {
+  return domain === host
+    || (host.endsWith(`.${domain}`) && domain.endsWith(".lib.sustech.edu.cn"));
 }
 
 export class LibraryBookingSession implements ServiceAdapter {
   public readonly name = "library-booking";
 
   private readonly cookies = new CookieJar();
+  private readonly cache?: SessionCache;
+  private cacheWrite: Promise<boolean> = Promise.resolve(false);
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private loginPromise?: Promise<void>;
@@ -103,6 +141,9 @@ export class LibraryBookingSession implements ServiceAdapter {
   ) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (options.sessionCache) {
+      this.cache = new SessionCache(credentials, `${LIBRARY_BOOKING_BASE}/ic-web`, options.sessionCache.configDir);
+    }
   }
 
   public adapter(): ServiceAdapter {
@@ -111,6 +152,10 @@ export class LibraryBookingSession implements ServiceAdapter {
 
   public async login(): Promise<void> {
     if (this.cookies.has("ic-cookie")) return;
+    if (this.cache) {
+      if (await this.restoreCachedSession()) return;
+      await this.invalidateCache();
+    }
     if (!this.loginPromise) {
       this.loginPromise = this.loginOnce().finally(() => {
         this.loginPromise = undefined;
@@ -140,6 +185,7 @@ export class LibraryBookingSession implements ServiceAdapter {
     await this.login();
     const response = await this.requestRaw(url.toString(), { ...init, redirect: "manual" });
     if (isRedirect(response.status)) {
+      await this.invalidateCache();
       throw new CliError("Library booking read endpoints are not allowed to redirect.", "UNSAFE_REDIRECT", 1, {
         service: "library-booking",
         path: url.pathname,
@@ -192,19 +238,89 @@ export class LibraryBookingSession implements ServiceAdapter {
       submit: "",
     });
 
-    await this.requestRaw(casLoginUrl.toString(), {
+    let loginResult = await this.requestRaw(casLoginUrl.toString(), {
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
       },
       body: form.toString(),
     });
+    if (loginResult.status === 200) {
+      // CAS "Authentication Succeeded with Warnings" page requires an explicit proceed submit.
+      const notice = await loginResult.clone().text();
+      const proceedExecution = extractExecution(notice);
+      if (proceedExecution && /name=["']_eventId["']\s+value=["']proceed["']/i.test(notice)) {
+        const proceedForm = new URLSearchParams({
+          execution: proceedExecution,
+          _eventId: "proceed",
+          continue: "继续",
+          geolocation: "",
+        });
+        loginResult = await this.requestRaw(loginResult.url || casLoginUrl.toString(), {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: proceedForm.toString(),
+        });
+      }
+    }
 
     if (!this.cookies.has("ic-cookie")) {
       throw new CliError("Library booking login completed without an ic-cookie session.", "AUTHENTICATION_FAILED", 2, {
         service: "library-booking",
       });
     }
+    await this.persistCachedSession();
+  }
+
+  private async restoreCachedSession(): Promise<boolean> {
+    const payload = await this.cache?.load();
+    if (!isRecord(payload)) return false;
+    if (!this.cookies.restore(payload.cookies, new URL(LIBRARY_BOOKING_BASE))) return false;
+    if (!this.cookies.has("ic-cookie")) return false;
+    return this.validateCachedSession();
+  }
+
+  private async validateCachedSession(): Promise<boolean> {
+    let response: Response;
+    try {
+      response = await this.requestRaw(requestUrl(LIBRARY_BOOKING_BASE, "/ic-web/auth/userInfo"), {
+        headers: { accept: "application/json" },
+        redirect: "manual",
+      });
+    } catch {
+      return false;
+    }
+    if (!response.ok || isRedirect(response.status)) return false;
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      return false;
+    }
+    if (!isRecord(payload) || Number(payload.code) !== 0) return false;
+    const data = isRecord(payload.data) ? payload.data : undefined;
+    if (!data) return false;
+    const identities = [data.logonName, data.pid, data.accNo]
+      .filter((value) => typeof value === "string" || typeof value === "number")
+      .map((value) => String(value).trim())
+      .filter((value) => value.length > 0);
+    return identities.includes(this.credentials.sid);
+  }
+
+  private async persistCachedSession(): Promise<boolean> {
+    if (!this.cache) return false;
+    this.cacheWrite = this.cacheWrite.then(async () => {
+      const cookies = this.cookies.snapshot(new URL(LIBRARY_BOOKING_BASE));
+      if (cookies.length === 0) return false;
+      await this.cache!.save({ cookies });
+      return true;
+    }).catch(() => false);
+    return this.cacheWrite;
+  }
+
+  private async invalidateCache(): Promise<void> {
+    this.cookies.clear();
+    await this.cache?.clear().catch(() => undefined);
   }
 
   private async invokeMutation(path: LibraryMutationPath, payload: Record<string, unknown>): Promise<Record<string, unknown>> {

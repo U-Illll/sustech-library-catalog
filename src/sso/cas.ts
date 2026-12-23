@@ -21,7 +21,12 @@ export interface CasServiceConfig {
   submitValue?: string | null;
   allowedRedirectHosts?: readonly string[];
   timeoutMs?: number;
-  sessionCache?: { validationPath: string; configDir?: string };
+  sessionCache?: {
+    validationPath: string;
+    configDir?: string;
+    /** Custom payload check; when omitted the upstream `/users/me` `userName` rule applies. */
+    validate?: (payload: unknown) => boolean;
+  };
 }
 
 export class CasSession {
@@ -247,7 +252,18 @@ export class CasSession {
         service: this.config.name, status: response.status,
       });
     }
-    if (!response.ok || !(response.headers.get("content-type") ?? "").toLowerCase().includes("json")) return false;
+    if (!response.ok) return false;
+    const customValidate = this.config.sessionCache!.validate;
+    if (customValidate) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(await response.text());
+      } catch {
+        return false;
+      }
+      return customValidate(payload);
+    }
+    if (!(response.headers.get("content-type") ?? "").toLowerCase().includes("json")) return false;
     const user = await response.json().catch(() => undefined) as { userName?: unknown } | undefined;
     return user?.userName === this.credentials.sid;
   }

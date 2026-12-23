@@ -29,7 +29,7 @@ export async function authenticateCredentials(
   service: AuthService,
 ): Promise<{ authenticated: true; credentialSource: string; identity?: string }> {
   if (service === "tis") {
-    await new TisSession(credentials).login();
+    await new TisSession(credentials, { sessionCache: {} }).login();
     return { authenticated: true, credentialSource: credentials.source };
   }
   if (service === "bb") {
@@ -47,7 +47,7 @@ export async function authenticateCredentials(
     return { authenticated: true, credentialSource: credentials.source };
   }
   if (service === "booking") {
-    const session = new BookingSession(credentials);
+    const session = new BookingSession(credentials, { sessionCache: {} });
     await session.login();
     return {
       authenticated: true,
@@ -56,7 +56,7 @@ export async function authenticateCredentials(
     };
   }
   if (service === "lib-booking") {
-    const session = new LibraryBookingSession(credentials);
+    const session = new LibraryBookingSession(credentials, { sessionCache: {} });
     await session.login();
     const user = await getLibraryBookingUser(session);
     return {
@@ -65,7 +65,10 @@ export async function authenticateCredentials(
       ...((user.trueName || user.logonName) ? { identity: user.trueName || user.logonName } : {}),
     };
   }
-  const session = new PmsSession({ username: credentials.sid, password: credentials.password });
+  const session = new PmsSession(
+    { username: credentials.sid, password: credentials.password, profile: credentials.profile },
+    { sessionCache: {} },
+  );
   await session.login();
   const check = await session.check();
   if (!check.authenticated) {
@@ -127,7 +130,20 @@ export function casServiceConfig(service: "bb" | "ws"): CasServiceConfig {
     name: "SUSTech Global",
     baseUrl: "https://ws.sustech.edu.cn",
     serviceUrl: "https://ws.sustech.edu.cn/SUSTechHome.aspx",
+    sessionCache: {
+      validationPath: "/Main/GetSmartLeftMenuTData.do",
+      validate: isWsMenuPayload,
+    },
   };
+}
+
+/** The SUSTech Global menu endpoint answers with a JSON array even though nginx labels it text/html. */
+export function isWsMenuPayload(payload: unknown): boolean {
+  return Array.isArray(payload) && payload.length > 0 && payload.every((item) => {
+    if (typeof item !== "object" || item === null) return false;
+    const record = item as Record<string, unknown>;
+    return Array.isArray(record.FunctionList) || typeof record.Fname === "string";
+  });
 }
 
 function casSessionAdapter(name: "bb" | "ws", session: CasSession): ServiceAdapter {

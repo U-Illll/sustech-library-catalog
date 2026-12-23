@@ -25,8 +25,8 @@ while the CLI already supplies that transport for a specific command family.
 | `booking` | `implemented` | CAS cookie session plus booking bearer token, campus reachability | `booking whoami`, `booking rooms`, `booking my-meetings`, `booking create preview/apply`, `booking cancel preview/apply` | CLI login and room-list read passed an opt-in live smoke test on 2026-08-26. Create preview now checks the live room calendar for the exact day/time and fails closed when overlaps or unreadable calendar state prevent a safe decision. Remote writes still require preview, `--confirm`, and exact read-back. |
 | `library-catalog` | `implemented` | public HTTP or manual browser session | `library search`, `library detail` | Primo public search/detail normalization is implemented, and `--browser [--interactive]` provides a manual browser-backed fallback. The CLI never fabricates records, never accepts browser credentials, never solves CAPTCHAs, and never persists browser cookies. Some runtimes may still need the browser path because upstream TLS behavior can differ by host. |
 | `library-booking` | `implemented` | IC booking cookie session, campus reachability | `lib-booking whoami`, `lib-booking home-summary`, `lib-booking labs`, `lib-booking rooms`, `lib-booking reservation-count`, `lib-booking reservations`, `lib-booking create preview/apply`, `lib-booking cancel preview/apply` | Login plus identity, summary, labs, and count reads passed an opt-in live smoke test on 2026-08-26. Create preview now combines room open-times with reservation metadata and fails closed when exact availability cannot be proved safely. Membership and capacity rules remain conservative. |
-| `ws` | `adapter_required` | CAS cookie session | `ws programs`, `ws detail` | CLI CAS login and program-list read passed an opt-in live smoke test on 2026-08-26. |
-| `pms` | `implemented` | PMS auth token, RSA login, OSESSIONID cookie, campus reachability | `pms check`, `pms server-groups`, `pms stations`, `pms jobs`, `pms scan-jobs`, `pms usage`, `pms upload preview/apply`, `pms delete preview/apply` | CLI performs the PMS auth flow directly, keeps OSESSIONID in memory, and uses transient RSA login material. Queue mutations are fixture-tested only. A first browser-side account link may still be needed on some accounts. |
+| `ws` | `adapter_required` | CAS cookie session | `ws programs`, `ws detail` | CLI CAS login and program-list read passed an opt-in live smoke test on 2026-08-26; the ws CAS cookies are now cached in the encrypted session cache and revalidated via the menu endpoint. |
+| `pms` | `implemented` | PMS auth token, RSA login, OSESSIONID cookie, campus reachability | `pms check`, `pms server-groups`, `pms stations`, `pms jobs`, `pms scan-jobs`, `pms usage`, `pms upload preview/apply`, `pms delete preview/apply` | CLI performs the PMS auth flow directly, caches OSESSIONID in the password-derived AES-256-GCM session cache (revalidated via `Auth/Check`), and uses transient RSA login material. Queue mutations are fixture-tested only. A first browser-side account link may still be needed on some accounts. |
 | `nces` | `implemented` | none | `nces browse`, `nces filter-options`, `nces global-stats`, `nces rankings`, `nces search`, `nces by-code`, `nces course`, `nces reviews`, `nces teacher`, `nces stats` | Public HTTP API backed by `ncesnext.com`; browse now supports live offering-unit filtering from the upstream `course/filter-options` endpoint. Exact code lookup can align the default review window to a requested NCES term, while `--all-reviews` explicitly expands a detail read across every currently exposed review page. Ratings, reviews, teacher associations, and AI summaries are community references rather than official academic records. Callers should avoid aggressive polling. |
 | `papers` | `implemented` | none | `papers search`, `papers fetch-oa` | Uses CrossRef bibliographic relevance plus optional Unpaywall resolution. OA downloads require an explicit guarded destination and validate redirects, PDF bytes, size, and SHA-256. |
 | `sustech-online` | `implemented` | none | `online search`, `online talks list/search/get`, `online contact search/get`, `online manual list/get` | `online search` covers talks and contacts by default, and exposes an opt-in fixed-allowlist `manual` section through `--section manual`. Reads retain community/freshness/CC BY-SA metadata; high-stakes, financial, personal, dining/chat, and professor-list content is excluded. |
@@ -36,18 +36,24 @@ while the CLI already supplies that transport for a specific command family.
 Booking, library-booking, and PMS are implemented as constrained authenticated
 transports, not generic "logged-in browsers."
 
-- `booking` keeps CAS cookies plus the booking bearer token in memory and only
-  calls documented profile, room, and meeting endpoints; writes are exposed
-  through typed create/cancel methods rather than generic POST access
-- `library-booking` keeps the `ic-cookie` session in memory and constrains reads
-  and typed create/cancel calls to documented idle-summary, lab, room, and
-  reservation endpoints
-- `pms` keeps the OSESSIONID cookie plus transient auth-token/public-key login
-  material in memory and constrains reads plus typed queue upload/delete calls
-  to documented PMS endpoints
+- `booking` caches CAS-derived booking cookies plus the bearer token in the
+  password-derived AES-256-GCM session cache (revalidated with a minimal
+  `GetMyMeetings` call) and only calls documented profile, room, and meeting
+  endpoints; writes are exposed through typed create/cancel methods rather than
+  generic POST access
+- `library-booking` caches the `ic-cookie` session in the same encrypted cache
+  (revalidated through `/ic-web/auth/userInfo`) and constrains reads and typed
+  create/cancel calls to documented idle-summary, lab, room, and reservation
+  endpoints
+- `pms` caches the OSESSIONID cookie in the same encrypted cache (revalidated
+  through `/api/client/Auth/Check`) and keeps transient auth-token/public-key
+  login material in memory; reads and typed queue upload/delete calls remain
+  limited to documented PMS endpoints
 
-None of those session secrets are written to disk or echoed in normal command
-output. The account password may be persisted only through `auth login`, which
+Every cached entry is AES-256-GCM encrypted with a scrypt-derived account key,
+bound to the profile/sid/service scope, expires after at most 7 days, and is
+removed by `auth logout`; CAS TGC cookies are never written to disk. Session
+secrets are never echoed in normal command output. The account password may be persisted only through `auth login`, which
 uses the operating-system credential store described in `docs/AUTHENTICATION.md`.
 Remote writes require an operation-specific preview, explicit `--confirm`, a
 fresh preflight, and exact read-back. If the write may have happened but cannot

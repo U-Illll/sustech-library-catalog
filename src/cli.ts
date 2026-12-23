@@ -2434,7 +2434,7 @@ async function runDoctor(values: Values, output: OutputOptions): Promise<void> {
 
 async function authenticatedSession(values: Values): Promise<{ session: TisSession; credentialSource: string }> {
   const credentials = await resolvedCredentials(values);
-  return { session: new TisSession(credentials), credentialSource: credentials.source };
+  return { session: new TisSession(credentials, { sessionCache: {} }), credentialSource: credentials.source };
 }
 
 async function checkAuthentication(
@@ -2495,17 +2495,20 @@ async function authenticateCredentials(
 
 async function bookingService(values: Values): Promise<BookingSession> {
   const credentials = await resolvedCredentials(values);
-  return new BookingSession(credentials);
+  return new BookingSession(credentials, { sessionCache: {} });
 }
 
 async function libraryBookingService(values: Values): Promise<LibraryBookingSession> {
   const credentials = await resolvedCredentials(values);
-  return new LibraryBookingSession(credentials);
+  return new LibraryBookingSession(credentials, { sessionCache: {} });
 }
 
 async function pmsService(values: Values): Promise<PmsSession> {
   const credentials = await resolvedCredentials(values);
-  return new PmsSession({ username: credentials.sid, password: credentials.password });
+  return new PmsSession(
+    { username: credentials.sid, password: credentials.password, profile: credentials.profile },
+    { sessionCache: {} },
+  );
 }
 
 async function authenticatedCasService(
@@ -3360,7 +3363,7 @@ async function runProfile(
   } catch (error) {
     credentialError = error;
   }
-  const tisSession = credentials ? new TisSession(credentials) : undefined;
+  const tisSession = credentials ? new TisSession(credentials, { sessionCache: {} }) : undefined;
   const tis = tisSession ? new TisClient(tisSession) : undefined;
   const blackboardSession = credentials ? new CasSession(credentials, casServiceConfig("bb")) : undefined;
 

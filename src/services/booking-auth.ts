@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Credentials } from "../core/credentials.js";
 import { CliError } from "../core/errors.js";
+import { SessionCache } from "../core/session-cache.js";
 import { USER_AGENT } from "../core/version.js";
 import { recordValue, stringValue, type ServiceAdapter } from "./base.js";
 import { BOOKING_BASE } from "./booking.js";
@@ -33,6 +34,8 @@ export interface BookingAuthConfig {
   allowedRedirectHosts?: readonly string[];
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /** Opt-in encrypted cookie/token cache (same AES-256-GCM SessionCache used by the CAS session). */
+  sessionCache?: { configDir?: string };
 }
 
 export interface BookingUserProfile {
@@ -49,6 +52,8 @@ export class BookingSession implements ServiceAdapter {
   private readonly allowedRedirectHosts: ReadonlySet<string>;
   private readonly fetchImpl: typeof fetch;
   private readonly cookies = new CookieJar();
+  private readonly cache?: SessionCache;
+  private cacheWrite: Promise<boolean> = Promise.resolve(false);
   private token?: string;
   private profile?: BookingUserProfile;
   private authenticated = false;
@@ -69,6 +74,9 @@ export class BookingSession implements ServiceAdapter {
     ].map((host) => host.toLowerCase()));
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (config.sessionCache) {
+      this.cache = new SessionCache(credentials, this.serviceUrl.toString(), config.sessionCache.configDir);
+    }
   }
 
   private readonly timeoutMs: number;
@@ -83,6 +91,13 @@ export class BookingSession implements ServiceAdapter {
 
   public async login(): Promise<void> {
     if (this.authenticated) return;
+    if (this.cache) {
+      if (await this.restoreCachedSession()) {
+        this.authenticated = true;
+        return;
+      }
+      await this.invalidateCache();
+    }
     const loginUrl = `${CAS_BASE}/login?service=${encodeURIComponent(this.serviceUrl.toString())}`;
     const loginPage = await this.requestRaw(loginUrl);
     if (!loginPage.ok) {
@@ -106,11 +121,29 @@ export class BookingSession implements ServiceAdapter {
       _eventId: "submit",
     });
     if (this.submitValue !== null) form.set("submit", this.submitValue);
-    const loginResult = await this.requestRaw(loginUrl, {
+    let loginResult = await this.requestRaw(loginUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: form.toString(),
     }, { followRedirects: false });
+    if (loginResult.status === 200) {
+      // CAS "Authentication Succeeded with Warnings" page requires an explicit proceed submit.
+      const notice = await loginResult.clone().text();
+      const proceedExecution = /name=["']execution["']\s+value=["']([^"']+)["']/.exec(notice)?.[1];
+      if (proceedExecution && /name=["']_eventId["']\s+value=["']proceed["']/i.test(notice)) {
+        const proceedForm = new URLSearchParams({
+          execution: proceedExecution,
+          _eventId: "proceed",
+          continue: "继续",
+          geolocation: "",
+        });
+        loginResult = await this.requestRaw(loginResult.url || loginUrl, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: proceedForm.toString(),
+        }, { followRedirects: false });
+      }
+    }
     if (![301, 302, 303].includes(loginResult.status)) {
       throw new CliError("CAS rejected the booking credentials.", "AUTHENTICATION_FAILED", 2, {
         service: this.name,
@@ -154,6 +187,7 @@ export class BookingSession implements ServiceAdapter {
 
     this.token = await this.exchangeTicket(ticket);
     this.authenticated = true;
+    await this.persistCacheSession();
   }
 
   public async fetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -178,7 +212,72 @@ export class BookingSession implements ServiceAdapter {
         status: response.status,
       });
     }
+    if (response.status === 401) await this.invalidateCache();
     return response;
+  }
+
+  private async restoreCachedSession(): Promise<boolean> {
+    const payload = await this.cache?.load();
+    if (!isRecord(payload)) return false;
+    if (typeof payload.token !== "string" || !payload.token) return false;
+    if (payload.cookies !== undefined && !this.cookies.restore(payload.cookies, this.baseUrl)) return false;
+    this.token = payload.token;
+    const profile = isRecord(payload.profile) ? payload.profile : undefined;
+    if (profile && typeof profile.name === "string" && typeof profile.sid === "string") {
+      this.profile = {
+        name: profile.name,
+        sid: profile.sid,
+        ...(typeof profile.department === "string" ? { department: profile.department } : {}),
+      };
+    }
+    return this.validateCachedSession();
+  }
+
+  private async validateCachedSession(): Promise<boolean> {
+    if (!this.token) return false;
+    let response: Response;
+    try {
+      response = await this.requestRaw(
+        new URL("/api/SystemApi/GetMyMeetings", this.baseUrl).toString(),
+        withAuthorization({
+          method: "POST",
+          headers: { accept: "application/json, text/javascript, */*; q=0.01", "content-type": "application/json" },
+          body: JSON.stringify({
+            MessageType: 1002,
+            MessageID: randomUUID(),
+            Data: { page: 1, rows: 1 },
+          }),
+        }, this.token),
+        { followRedirects: false },
+      );
+    } catch {
+      return false;
+    }
+    if (!response.ok || isRedirect(response.status)) return false;
+    try {
+      const payload = recordValue(await response.json());
+      return payload.IsSuccess === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async persistCacheSession(): Promise<boolean> {
+    this.cacheWrite = this.cacheWrite.then(async () => {
+      if (!this.cache || !this.token) return false;
+      const cookies = this.cookies.snapshot(this.baseUrl);
+      await this.cache.save({ token: this.token, profile: this.profile, cookies });
+      return true;
+    }).catch(() => false);
+    return this.cacheWrite;
+  }
+
+  private async invalidateCache(): Promise<void> {
+    this.authenticated = false;
+    this.token = undefined;
+    this.profile = undefined;
+    this.cookies.clear();
+    await this.cache?.clear().catch(() => undefined);
   }
 
   public async addMeeting(input: {
@@ -448,6 +547,37 @@ class CookieJar {
       .map((cookie) => `${cookie.name}=${cookie.value}`);
     return values.length > 0 ? values.join("; ") : undefined;
   }
+
+  public clear(): void {
+    this.cookies.clear();
+  }
+
+  public snapshot(url: URL): Cookie[] {
+    // Service-host cookies only; CAS/auth-center cookies are never persisted.
+    return [...this.cookies.values()]
+      .filter((cookie) => cookie.domain === url.hostname)
+      .map((cookie) => ({ name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path }));
+  }
+
+  public restore(value: unknown, url: URL): boolean {
+    if (!Array.isArray(value) || value.length > 20) return false;
+    const restored: Array<[string, Cookie]> = [];
+    for (const item of value) {
+      if (!isRecord(item)) return false;
+      const { name, value: cookieValue, domain, path } = item;
+      if (typeof name !== "string" || !/^[!#$%&'*+.^_`|~\w-]+$/.test(name)) return false;
+      if (typeof cookieValue !== "string" || /[;\r\n]/.test(cookieValue)) return false;
+      if (domain !== url.hostname || typeof path !== "string" || !path.startsWith("/")) return false;
+      restored.push([`${name}|${domain}|${path}`, { name, value: cookieValue, domain, path }]);
+    }
+    this.cookies.clear();
+    for (const [key, cookie] of restored) this.cookies.set(key, cookie);
+    return true;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function withAuthorization(init: RequestInit, token?: string): RequestInit {

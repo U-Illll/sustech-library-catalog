@@ -1,5 +1,6 @@
 import { constants, createPublicKey, publicEncrypt } from "node:crypto";
 import { CliError } from "../core/errors.js";
+import { SessionCache } from "../core/session-cache.js";
 import { USER_AGENT } from "../core/version.js";
 import { numberValue, recordValue, stringValue } from "./base.js";
 import { PMS_API, PMS_BASE, pmsUpstreamError } from "./pms.js";
@@ -32,12 +33,15 @@ interface Cookie {
 export interface PmsCredentials {
   username: string;
   password: string;
+  profile?: string;
 }
 
 export interface PmsSessionOptions {
   fetchImpl?: typeof fetch;
   baseUrl?: string;
   timeoutMs?: number;
+  /** Opt-in encrypted OSESSIONID cookie cache (same AES-256-GCM SessionCache used by the CAS session). */
+  sessionCache?: { configDir?: string };
 }
 
 export interface PmsLoginResult {
@@ -94,6 +98,33 @@ class CookieJar {
     return values.length > 0 ? values.join("; ") : undefined;
   }
 
+  public clear(): void {
+    this.cookies.clear();
+  }
+
+  public snapshot(url: URL): Cookie[] {
+    // Persist only host-scoped service cookies; CAS/auth-center cookies never enter this jar.
+    return [...this.cookies.values()]
+      .filter((cookie) => cookie.domain === url.hostname)
+      .map((cookie) => ({ name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path }));
+  }
+
+  public restore(value: unknown, url: URL): boolean {
+    if (!Array.isArray(value) || value.length === 0 || value.length > 20) return false;
+    const restored: Array<[string, Cookie]> = [];
+    for (const item of value) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
+      const { name, value: cookieValue, domain, path } = item as Record<string, unknown>;
+      if (typeof name !== "string" || !/^[!#$%&'*+.^_`|~\w-]+$/.test(name)) return false;
+      if (typeof cookieValue !== "string" || /[;\r\n]/.test(cookieValue)) return false;
+      if (domain !== url.hostname || typeof path !== "string" || !path.startsWith("/")) return false;
+      restored.push([`${name}|${domain}|${path}`, { name, value: cookieValue, domain, path }]);
+    }
+    this.cookies.clear();
+    for (const [key, cookie] of restored) this.cookies.set(key, cookie);
+    return true;
+  }
+
   private match(url: URL): Cookie[] {
     return [...this.cookies.values()].filter(
       (cookie) => domainMatches(url.hostname, cookie.domain) && url.pathname.startsWith(cookie.path),
@@ -106,7 +137,10 @@ export class PmsSession implements ServiceAdapter {
   private readonly cookies = new CookieJar();
   private readonly baseUrl: URL;
   private readonly fetchImpl: typeof fetch;
+  private readonly cache?: SessionCache;
+  private cacheWrite: Promise<boolean> = Promise.resolve(false);
   private authenticated = false;
+  private cachedDisplayName?: string;
 
   public constructor(
     private readonly credentials: PmsCredentials,
@@ -119,9 +153,32 @@ export class PmsSession implements ServiceAdapter {
         service: "pms",
       });
     }
+    if (options.sessionCache) {
+      this.cache = new SessionCache(
+        {
+          sid: credentials.username,
+          password: credentials.password,
+          source: "environment",
+          ...(credentials.profile ? { profile: credentials.profile } : {}),
+        },
+        `${this.baseUrl.origin}/api/client`,
+        options.sessionCache.configDir,
+      );
+    }
   }
 
   public async login(): Promise<PmsLoginResult> {
+    if (this.cache) {
+      if (await this.restoreCachedSession()) {
+        const displayName = this.cachedDisplayName || this.credentials.username;
+        return {
+          authenticated: true,
+          displayName,
+          message: `Logged in as ${displayName}`,
+        };
+      }
+      await this.invalidateCache();
+    }
     const authToken = await this.getAuthToken();
     const keyInfo = await this.getPublicKey();
     const encryptedPassword = encryptPmsPassword(keyInfo.publicKey, this.credentials.password, keyInfo.nonce);
@@ -147,11 +204,53 @@ export class PmsSession implements ServiceAdapter {
     }
     this.authenticated = true;
     const displayName = stringValue(recordValue(record.result).szTrueName, this.credentials.username);
+    this.cachedDisplayName = displayName;
+    await this.persistCachedSession(displayName);
     return {
       authenticated: true,
       displayName,
       message: `Logged in as ${displayName}`,
     };
+  }
+
+  private async restoreCachedSession(): Promise<boolean> {
+    const payload = await this.cache?.load();
+    if (!isCookieRecord(payload)) return false;
+    if (!this.cookies.restore(payload.cookies, this.baseUrl)) return false;
+    if (!this.cookies.has("OSESSIONID", this.baseUrl)) return false;
+    let response: Response;
+    try {
+      response = await this.requestRaw(apiUrl("/client/Auth/Check"), { method: "POST", redirect: "manual" });
+    } catch {
+      return false;
+    }
+    if (!response.ok) return false;
+    try {
+      const record = recordValue(await response.json());
+      if (numberValue(record.code, -1) !== 0) return false;
+      this.authenticated = true;
+      this.cachedDisplayName = stringValue(recordValue(record.result).szTrueName) || undefined;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async persistCachedSession(displayName: string): Promise<boolean> {
+    this.cacheWrite = this.cacheWrite.then(async () => {
+      if (!this.cache) return false;
+      const cookies = this.cookies.snapshot(this.baseUrl);
+      if (cookies.length === 0) return false;
+      await this.cache.save({ cookies, displayName });
+      return true;
+    }).catch(() => false);
+    return this.cacheWrite;
+  }
+
+  private async invalidateCache(): Promise<void> {
+    this.authenticated = false;
+    this.cookies.clear();
+    await this.cache?.clear().catch(() => undefined);
   }
 
   public async check(): Promise<PmsCheckResult> {
@@ -175,6 +274,7 @@ export class PmsSession implements ServiceAdapter {
       };
     }
     this.authenticated = false;
+    await this.cache?.clear().catch(() => undefined);
     return {
       authenticated: false,
       message: stringValue(record.message, "Not authenticated"),
@@ -374,6 +474,10 @@ export class PmsSession implements ServiceAdapter {
 
 export function createPmsSession(credentials: PmsCredentials, options: PmsSessionOptions = {}): PmsSession {
   return new PmsSession(credentials, options);
+}
+
+function isCookieRecord(value: unknown): value is { cookies: unknown; displayName?: unknown } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function encryptPmsPassword(publicKey: string, password: string, nonce: string): string {

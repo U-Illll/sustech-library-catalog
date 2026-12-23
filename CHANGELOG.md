@@ -36,6 +36,20 @@ All notable changes to `sustech-cli` are documented in this file.
   algorithms, curves, TLS 1.2/1.3 range and ALPN h2+http/1.1. Set `SUSTECH_FINGERPRINT=cli` to
   restore the plain `sustech-cli` UA and default Node TLS; `SUSTECH_USER_AGENT` overrides only
   the UA string.
+- Student-facing sustech.edu.cn session caches (all reuse the upstream password-derived
+  AES-256-GCM `SessionCache`, scoped to profile/sid/service, 7-day max, removed by
+  `auth logout`, revalidated before reuse; CAS TGC/auth-center cookies are never persisted):
+  - `tis.sustech.edu.cn` (`TisSession`, validated via `/user/me` identity match)
+  - `ws.sustech.edu.cn` (SUSTech Global via `casServiceConfig("ws")`, validated via the menu
+    JSON at `/Main/GetSmartLeftMenuTData.do`, accepted even though it is labelled `text/html`)
+  - `booking.sustech.edu.cn` (`BookingSession`: booking bearer token plus any host cookies, validated with a
+    minimal `GetMyMeetings` call; also now completes the CAS "Authentication Succeeded with
+    Warnings" `proceed` page)
+  - `booking.lib.sustech.edu.cn` (`LibraryBookingSession`: `ic-cookie`, validated via
+    `/ic-web/auth/userInfo`; also handles the CAS `proceed` page)
+  - `pms.sustech.edu.cn` (`PmsSession`: `OSESSIONID`, validated via `/api/client/Auth/Check`)
+  The enumeration table (including services intentionally without caches: CAS TGC, authcenter
+  redirect, public sites, upload/CDN host, legacy eval) lives in `docs/AUTHENTICATION.md`.
 
 ### Fixed
 

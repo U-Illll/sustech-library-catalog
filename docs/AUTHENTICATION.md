@@ -5,8 +5,9 @@ sessions. An account password may be persisted only in the operating system's
 credential store. Blackboard's native calendar subscription link is handled as
 a separate secret. Blackboard service cookies are cached locally with
 AES-256-GCM encryption and a key derived from the account password using scrypt.
-Ehall service cookies (the xgxsfw/ehall session) are cached the same way and
-re-validated before reuse; CAS ticket-granting cookies, other services' tokens,
+Service session caches for ehall, TIS, SUSTech Global (ws), booking, library
+booking and PMS use the same AES-256-GCM `SessionCache` format and are
+re-validated before reuse; CAS ticket-granting cookies, auth-center cookies,
 nonces, and submission state remain in memory.
 
 ## Local desktop login
@@ -300,12 +301,34 @@ external runner already protects that file.
 - `auth logout` deletes cached sessions, the system-store item, and local profile metadata;
   it does not alter the SUSTech account itself.
 
-## Ehall session cache and browser fingerprint
+## Service session caches and browser fingerprint
 
-Ehall commands (`leave`, `club`) cache their ehall-host service cookies in the encrypted session
-cache under the profile directory (`sessions/<profile-hash>/...`); `auth logout` removes them.
-A cached cookie set is reused only after the ehall login probe accepts it, otherwise the CLI
-clears the cache and signs in again. CAS TGC cookies are never written to disk.
+All persisted service sessions use the upstream `SessionCache` format: AES-256-GCM with a random
+salt/IV and a scrypt-derived key from the account password, AAD bound to
+`[profile, sid, serviceUrl]`, a 7-day maximum age, and files under
+`sessions/<profile-hash>/...` that `auth logout` removes. A cached session is reused only after
+a live validation probe accepts it; otherwise the CLI deletes that cache entry and signs in
+again. CAS TGC cookies and auth-center cookies are never written to disk.
+
+### Enumerated student-facing sustech.edu.cn subdomains
+
+| Subdomain | Student-facing role | CLI transport | Persisted session cache |
+| --- | --- | --- | --- |
+| `bb.sustech.edu.cn` | Blackboard Learn | `CasSession` | Yes (upstream; `/learn/api/public/v1/users/me`) |
+| `ehall.sustech.edu.cn` | eHall / xgxsfw apps (`leave`, `club`, `syjy`) | `EhallSession` | Yes (`getConfigUserInfo.do` + `serviceCenterData.json` login flag) |
+| `tis.sustech.edu.cn` | TIS teaching system | `TisSession` | Yes (new; `/user/me` identity must match `username`/`yhdm`/`sid`) |
+| `ws.sustech.edu.cn` | SUSTech Global exchange programs | `CasSession` (ws config) | Yes (new; `/Main/GetSmartLeftMenuTData.do` menu JSON) |
+| `booking.sustech.edu.cn` | eHall room/meeting booking API | `BookingSession` | Yes (new; booking bearer token plus any host cookies, revalidated via `GetMyMeetings`) |
+| `booking.lib.sustech.edu.cn` | Library room/seat booking | `LibraryBookingSession` | Yes (new; `ic-cookie`, revalidated via `/ic-web/auth/userInfo`) |
+| `lib.sustech.edu.cn`, `library.sustech.edu.cn` | Library portal (public discovery) | public HTTP / Primo | No session; public endpoints only |
+| `pms.sustech.edu.cn` | Campus printing (PMS) | `PmsSession` | Yes (new; `OSESSIONID`, revalidated via `/api/client/Auth/Check`) |
+| `cas.sustech.edu.cn` | Central authentication service | `CasSession` / `EhallSession` login | Intentionally excluded: TGC is never persisted |
+| `auth.sustech.edu.cn`, `authserver.sustech.edu.cn` | Library-booking auth-center redirect chain | `LibraryBookingSession` login | Intentionally excluded: transient auth-center cookies |
+| `sims-wechat.sustech.edu.cn`, `static.xh.sustech.edu.cn`, `xh.sustech.edu.cn` | eHall attachment upload / uploaded file CDN | upload/fetch without a service session | No session cookie to cache |
+| `mail.sustech.edu.cn` | Student webmail | Not integrated in the CLI | Not applicable |
+| `eval.sustech.edu.cn` | Legacy evaluation SSO | Replaced by TIS evaluation pages | Not applicable (deprecated endpoint) |
+| `www.sustech.edu.cn`, `faculty.sustech.edu.cn`, `mirrors.sustech.edu.cn`, `tao.sustech.edu.cn`, `osa.sustech.edu.cn`, `tw.sustech.edu.cn`, `welcome.sustech.edu.cn` | Public web / faculty pages / mirrors / offices | public reads | No session |
+| `child.bb.sustech.edu.cn` | Blackboard cookie-domain edge case | Covered by `bb` cookies | Covered by `bb` cache scope |
 
 By default ehall requests present a browser-consistent fingerprint: a Chrome/Windows
 `User-Agent`, `Accept-Language`, `sec-ch-ua*` Client Hints, `Origin`/`Referer` on POST, and an
