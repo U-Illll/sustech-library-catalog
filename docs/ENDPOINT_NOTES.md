@@ -542,7 +542,18 @@ this session. They are intentionally not duplicated in the catalog.
 | `ehall.club.manage` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STMANAGE_QUERY.do` | body `DQZT=0` 是当前账号任社长的社团 |
 | `ehall.club.currentApplication` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/sqst_cxdtjstsj.do` | 当前申请成立社团草稿数据 |
 | `ehall.club.faq` | `POST /xgxsfw/sys/xgstgl/modules/cjwt/T_XG_NKD_STGL_CJWTGL_QUERY.do` | 常见问题（尚未接入 CLI） |
-| `ehall.club.approve` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_APPRO_RECORD_SAVE.do` 等 | 审批/成立提交均为写接口，未接入 CLI |
+| `ehall.club.approve` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_APPRO_RECORD_SAVE.do` | 写接口：邀请/申请记录（`club invite ...` / `club member ...` 流程内自动调用） |
+| `ehall.club.write.saveApplyJoin` | `POST /xgxsfw/sys/xgstgl/ClubInfo/saveApplyJoin.do` | 写：加入社团申请（`club join`） |
+| `ehall.club.write.saveExitClub` | `POST /xgxsfw/sys/xgstgl/ClubInfo/saveExitClub.do` | 写：退出社团申请（`club exit`） |
+| `ehall.club.write.applyJoinSave` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_APPLY_JOIN_SAVE.do` | 写：邀请记录（SQZT=1, LB=3/8, WID=uuid） |
+| `ehall.club.write.inviteMember` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/sqst_yqstcy.do` / `sqst_yqstyjscy.do` | 写：邀请成员（本科生/研究生） |
+| `ehall.club.write.inviteAdvisor` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/sq_tjzdls.do` | 写：邀请指导老师（DQZT=4 直接/1 邮件流程） |
+| `ehall.club.write.upZw` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/up_zw.do` | 写：成员角色 ZW=2 副社长 / 3 成员 |
+| `ehall.club.write.deleteMember` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STCY_DELETE.do` | 写：成员记录删除（JSON 数组）+ `scyqjl.do` |
+| `ehall.club.write.deleteAdvisor` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STZDLS_DELETE.do` | 写：指导老师记录删除 + `scyqjl.do` |
+| `ehall.club.write.sendEmail` | `POST /xgxsfw/sys/xgstgl/STSQCL/clubSendEmail.do` | 写（可选）：邀请邮件 `{WID,SID,TYPE:'2'|'3'}` |
+| `ehall.club.write.submitFounding` | `POST /xgxsfw/sys/xgstgl/modules/sqclst/T_XG_NKD_STGL_STXX_SAVE.do` + `STSQCL/submit_stxx.do` | 写：保存社团信息并提交成立申请；需 STZC 非空；`STSQCL/getFlowCache.do` 读回 |
+| `ehall.club.flowCache` | `POST /xgxsfw/sys/xgstgl/STSQCL/getFlowCache.do` | 成立申请流程步骤（读回） |
 
 备注：ehall 全量服务目录（58 个学生可见应用）无“经费/报销”应用；学生活动平台 (xshdapp) 只有
 活动浏览/学生活动管理两个模块且模块 JS 无经费/预算/报销字段。

@@ -5,8 +5,9 @@ sessions. An account password may be persisted only in the operating system's
 credential store. Blackboard's native calendar subscription link is handled as
 a separate secret. Blackboard service cookies are cached locally with
 AES-256-GCM encryption and a key derived from the account password using scrypt.
-CAS ticket-granting cookies, other services' tokens, nonces, and submission state
-remain in memory.
+Ehall service cookies (the xgxsfw/ehall session) are cached the same way and
+re-validated before reuse; CAS ticket-granting cookies, other services' tokens,
+nonces, and submission state remain in memory.
 
 ## Local desktop login
 
@@ -298,3 +299,21 @@ external runner already protects that file.
   `credentials.json`.
 - `auth logout` deletes cached sessions, the system-store item, and local profile metadata;
   it does not alter the SUSTech account itself.
+
+## Ehall session cache and browser fingerprint
+
+Ehall commands (`leave`, `club`) cache their ehall-host service cookies in the encrypted session
+cache under the profile directory (`sessions/<profile-hash>/...`); `auth logout` removes them.
+A cached cookie set is reused only after the ehall login probe accepts it, otherwise the CLI
+clears the cache and signs in again. CAS TGC cookies are never written to disk.
+
+By default ehall requests present a browser-consistent fingerprint: a Chrome/Windows
+`User-Agent`, `Accept-Language`, `sec-ch-ua*` Client Hints, `Origin`/`Referer` on POST, and an
+undici dispatcher that applies Chrome-like TLS cipher order, signature algorithms, curves,
+TLS 1.2/1.3 range, and ALPN `h2`/`http/1.1`. Note that Node/OpenSSL still owns TLS extension
+order and GREASE, so exact JA3/JA4 equality with Chrome requires an external uTLS-style
+sidecar. Environment switches:
+
+- `SUSTECH_FINGERPRINT=cli` (or `0|false|off`): restore the plain `sustech-cli` User-Agent,
+  no Client Hints, and Node's default TLS/ALPN.
+- `SUSTECH_USER_AGENT`: override only the User-Agent string (fingerprint headers/TLS remain).

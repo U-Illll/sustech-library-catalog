@@ -80,6 +80,7 @@
     "cheerio": "1.0.0",
     "playwright-core": "^1.62.1",
     "string-width": "^7.2.0",
+    "undici": "^6.28.1",
     "zod": "^4.5.2"
   }
 }

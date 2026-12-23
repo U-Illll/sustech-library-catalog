@@ -20,6 +20,22 @@ All notable changes to `sustech-cli` are documented in this file.
   matches fail closed), and report member count, advisor records, annual-review rows, and a
   completeness checklist (missing advisor, charter, members, etc.). Advisor contact details are
   masked unless `--reveal` is passed.
+- Ehall 社团管理 (xgstgl) write commands (preview/apply + `--confirm`, read-back verified):
+  `club join`, `club exit`, `club invite member`, `club invite advisor`, `club member role`,
+  `club member remove`, `club advisor remove`, and `club founding submit`. They mirror the
+  front-end payload sequences (`ClubInfo/saveApplyJoin.do`, `ClubInfo/saveExitClub.do`,
+  `T_XG_NKD_STGL_APPLY_JOIN_SAVE` + `APPRO_RECORD_SAVE` + `sqst_yqstcy` / `sqst_yqstyjscy` /
+  `sq_tjzdls`, `up_zw.do`, `scyqjl.do` + `T_XG_NKD_STGL_STCY_DELETE` /
+  `T_XG_NKD_STGL_STZDLS_DELETE`, `T_XG_NKD_STGL_STXX_SAVE` + `STSQCL/submit_stxx`), with the
+  optional `clubSendEmail.do` notice. Write paths are fixture-tested only.
+- Ehall sessions now cache their service cookies in the existing password-derived AES-256-GCM
+  `SessionCache` (validated by the ehall probe before reuse; CAS ticket-granting cookies are
+  never persisted) and send a browser-consistent fingerprint by default: Chrome/Windows
+  `User-Agent`, `Accept-Language`, `sec-ch-ua*` Client Hints, same-origin `Sec-Fetch-*`/`Origin`
+  hints, and an undici dispatcher that applies Chrome-like TLS cipher order, signature
+  algorithms, curves, TLS 1.2/1.3 range and ALPN h2+http/1.1. Set `SUSTECH_FINGERPRINT=cli` to
+  restore the plain `sustech-cli` UA and default Node TLS; `SUSTECH_USER_AGENT` overrides only
+  the UA string.
 
 ### Fixed
 

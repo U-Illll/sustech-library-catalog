@@ -213,7 +213,18 @@ import { LeaveClient } from "./leave/client.js";
 import { applyLeavePlan, buildLeavePlan, normaliseLeaveType, type LeaveSubmitInput } from "./leave/submit.js";
 import { formatLeaveApply, formatLeavePreview, formatLeaveStatus } from "./leave/text.js";
 import { ClubClient } from "./club/client.js";
-import { formatClubAdvisors, formatClubInfo, formatClubList, formatClubMembers, formatClubMine, maskEmail, maskPhone } from "./club/text.js";
+import { formatClubAdvisors, formatClubInfo, formatClubList, formatClubMembers, formatClubMine, formatClubWriteOutcome, formatClubWritePreview, maskEmail, maskPhone } from "./club/text.js";
+import {
+  buildAdvisorRemovePlan,
+  buildExitPlan,
+  buildFoundingSubmitPlan,
+  buildInviteAdvisorPlan,
+  buildInviteMemberPlan,
+  buildJoinPlan,
+  buildMemberRemovePlan,
+  buildMemberRolePlan,
+  type ClubMutationPlan,
+} from "./club/writes.js";
 import { WifiClient } from "./wifi/client.js";
 import { formatAssociation, formatWifiEvents } from "./wifi/text.js";
 import { CasSession, type CasServiceConfig } from "./sso/cas.js";
@@ -621,6 +632,22 @@ Usage:
   sustech club members CLUB [--limit N] [--credentials-file PATH]
   sustech club advisors CLUB [--reveal] [--credentials-file PATH]
   sustech club mine [--credentials-file PATH]
+  sustech club join preview CLUB [--intro TEXT] [--reason TEXT] [--credentials-file PATH]
+  sustech club join apply CLUB [--intro TEXT] [--reason TEXT] --confirm
+  sustech club exit preview CLUB [--credentials-file PATH]
+  sustech club exit apply CLUB --confirm
+  sustech club invite member preview CLUB --sid SID [--graduate] [--email] [--credentials-file PATH]
+  sustech club invite member apply CLUB --sid SID [--graduate] [--email] --confirm
+  sustech club invite advisor preview CLUB --teacher-gh GH [--email] [--credentials-file PATH]
+  sustech club invite advisor apply CLUB --teacher-gh GH [--email] --confirm
+  sustech club member role preview CLUB --sid SID --role vice-president|member [--credentials-file PATH]
+  sustech club member role apply CLUB --sid SID --role vice-president|member --confirm
+  sustech club member remove preview CLUB --sid SID [--credentials-file PATH]
+  sustech club member remove apply CLUB --sid SID --confirm
+  sustech club advisor remove preview CLUB [--teacher-gh GH] [--advisor-wid WID] [--credentials-file PATH]
+  sustech club advisor remove apply CLUB [--teacher-gh GH] [--advisor-wid WID] --confirm
+  sustech club founding submit preview CLUB [--credentials-file PATH]
+  sustech club founding submit apply CLUB --confirm
 
 Output:
   Text is the default for people. Agents should pass --json; bulk consumers can pass --jsonl.
@@ -772,6 +799,11 @@ type Values = OutputFlags & {
   from?: string;
   to?: string;
   reason?: string;
+  intro?: string;
+  email?: boolean;
+  graduate?: boolean;
+  "teacher-gh"?: string;
+  "advisor-wid"?: string;
   "contact-name"?: string;
   "contact-phone"?: string;
   attachment?: string;
@@ -2608,7 +2640,7 @@ async function runLeave(
 ): Promise<void> {
   const command = positionals[1];
   const credentials = await resolvedCredentials(values);
-  const session = new EhallSession(credentials);
+  const session = new EhallSession(credentials, { sessionCache: {} });
   const client = new LeaveClient(session);
 
   if (command === "status" && positionals.length === 2) {
@@ -2707,7 +2739,7 @@ async function runClub(
 ): Promise<void> {
   const command = positionals[1];
   const credentials = await resolvedCredentials(values);
-  const session = new EhallSession(credentials);
+  const session = new EhallSession(credentials, { sessionCache: {} });
   const client = new ClubClient(session);
 
   if (command === "list" && positionals.length <= 3) {
@@ -2816,7 +2848,189 @@ async function runClub(
     return;
   }
 
-  throw usageError("Usage: sustech club list [QUERY] | info CLUB | members CLUB | advisors CLUB | mine");
+  if (command === "join" && (positionals[2] === "preview" || positionals[2] === "apply") && positionals.length === 4) {
+    const mode = positionals[2];
+    await runClubWrite(
+      client,
+      output,
+      `club join ${mode}`,
+      mode,
+      values.confirm === true,
+      "sustech club join apply files a real 加入社团 application for the selected club.",
+      positionals[3]!,
+      (club) => buildJoinPlan(client, club, {
+        intro: optionalInlineText(values.intro, "--intro", 536),
+        reason: optionalInlineText(values.reason, "--reason", 536),
+      }),
+    );
+    return;
+  }
+
+  if (command === "exit" && (positionals[2] === "preview" || positionals[2] === "apply") && positionals.length === 4) {
+    const mode = positionals[2];
+    await runClubWrite(
+      client,
+      output,
+      `club exit ${mode}`,
+      mode,
+      values.confirm === true,
+      "sustech club exit apply files a real 退出社团 application for the selected club.",
+      positionals[3]!,
+      (club) => buildExitPlan(client, club),
+    );
+    return;
+  }
+
+  if (command === "invite" && (positionals[2] === "member" || positionals[2] === "advisor")
+    && (positionals[3] === "preview" || positionals[3] === "apply") && positionals.length === 5) {
+    const target = positionals[2];
+    const mode = positionals[3];
+    const commandName = `club invite ${target} ${mode}`;
+    if (target === "member") {
+      const sid = required(values.sid, "--sid");
+      await runClubWrite(
+        client,
+        output,
+        commandName,
+        mode,
+        values.confirm === true,
+        "sustech club invite member apply writes a real invitation and approval record for the student and may send a club email.",
+        positionals[4]!,
+        (club) => buildInviteMemberPlan(client, club, { sid, graduate: values.graduate === true, email: values.email === true }),
+      );
+    } else {
+      const gh = required(values["teacher-gh"], "--teacher-gh");
+      await runClubWrite(
+        client,
+        output,
+        commandName,
+        mode,
+        values.confirm === true,
+        "sustech club invite advisor apply writes a real invitation and approval record for the teacher and may send a club email.",
+        positionals[4]!,
+        (club) => buildInviteAdvisorPlan(client, club, { gh, email: values.email === true }),
+      );
+    }
+    return;
+  }
+
+  if (command === "member" && (positionals[2] === "role" || positionals[2] === "remove")
+    && (positionals[3] === "preview" || positionals[3] === "apply") && positionals.length === 5) {
+    const action = positionals[2];
+    const mode = positionals[3];
+    const sid = required(values.sid, "--sid");
+    if (action === "role") {
+      const role = normaliseClubRole(required(values.role, "--role"));
+      await runClubWrite(
+        client,
+        output,
+        `club member role ${mode}`,
+        mode,
+        values.confirm === true,
+        "sustech club member role apply changes a real club member's vice-president/member role via up_zw.",
+        positionals[4]!,
+        (club) => buildMemberRolePlan(client, club, { sid, role }),
+      );
+    } else {
+      await runClubWrite(
+        client,
+        output,
+        `club member remove ${mode}`,
+        mode,
+        values.confirm === true,
+        "sustech club member remove apply deletes a real member record from the club.",
+        positionals[4]!,
+        (club) => buildMemberRemovePlan(client, club, { sid }),
+      );
+    }
+    return;
+  }
+
+  if (command === "advisor" && positionals[2] === "remove"
+    && (positionals[3] === "preview" || positionals[3] === "apply") && positionals.length === 5) {
+    const mode = positionals[3];
+    await runClubWrite(
+      client,
+      output,
+      `club advisor remove ${mode}`,
+      mode,
+      values.confirm === true,
+      "sustech club advisor remove apply deletes a real advisor record from the club.",
+      positionals[4]!,
+      (club) => buildAdvisorRemovePlan(client, club, {
+        gh: typeof values["teacher-gh"] === "string" ? values["teacher-gh"] : undefined,
+        advisorWid: typeof values["advisor-wid"] === "string" ? values["advisor-wid"] : undefined,
+      }),
+    );
+    return;
+  }
+
+  if (command === "founding" && positionals[2] === "submit"
+    && (positionals[3] === "preview" || positionals[3] === "apply") && positionals.length === 5) {
+    const mode = positionals[3];
+    await runClubWrite(
+      client,
+      output,
+      `club founding submit ${mode}`,
+      mode,
+      values.confirm === true,
+      "sustech club founding submit apply saves the club record and submits a real 成立社团 application (STSQCL/submit_stxx).",
+      positionals[4]!,
+      (club) => buildFoundingSubmitPlan(client, club),
+    );
+    return;
+  }
+
+  throw usageError("Usage: sustech club list [QUERY] | info CLUB | members CLUB | advisors CLUB | mine | join|exit|invite member|invite advisor|member role|member remove|advisor remove|founding submit preview|apply ...");
+}
+
+function normaliseClubRole(value: string): "vice-president" | "member" {
+  const key = value.trim().toLowerCase();
+  if (["vice-president", "vice_president", "vicepresident", "副社长"].includes(key)) return "vice-president";
+  if (["member", "成员"].includes(key)) return "member";
+  throw usageError("--role must be vice-president or member.");
+}
+
+async function runClubWrite(
+  client: ClubClient,
+  output: ReturnType<typeof resolveOutputOptions>,
+  command: string,
+  mode: "preview" | "apply",
+  confirm: boolean,
+  applyDescription: string,
+  clubQuery: string,
+  build: (club: Awaited<ReturnType<ClubClient["resolveClub"]>>) => Promise<ClubMutationPlan>,
+): Promise<void> {
+  if (mode === "apply" && !confirm) {
+    throw new ConfirmationRequiredError(command, applyDescription);
+  }
+  await client.ensureRole();
+  const club = await client.resolveClub(clubQuery);
+  const plan = await build(club);
+  if (mode === "preview") {
+    writeSuccess({
+      command,
+      data: { mode: "preview", mutation: false, summary: plan.summary, details: plan.details, steps: plan.steps },
+      text: formatClubWritePreview(plan),
+    }, output);
+    return;
+  }
+  const acks: Record<string, unknown>[] = [];
+  for (const step of plan.steps) acks.push(await client.postForm(step.path, step.data));
+  const verification = await plan.verify(client);
+  writeSuccess({
+    command,
+    data: {
+      mode: "apply",
+      mutation: true,
+      summary: plan.summary,
+      details: plan.details,
+      steps: plan.steps.map((step) => ({ label: step.label, path: step.path })),
+      acks,
+      verification,
+    },
+    text: formatClubWriteOutcome(plan, acks, verification),
+  }, output);
 }
 
 async function runCalendar(
@@ -8442,6 +8656,14 @@ function commandConsequenceOperations(command: string): string[] {
     "lib-booking cancel apply": ["library-booking.cancel"],
     "pms upload apply": ["pms.upload"],
     "pms delete apply": ["pms.delete"],
+    "club join apply": ["ehall.club.join"],
+    "club exit apply": ["ehall.club.exit"],
+    "club invite member apply": ["ehall.club.member.invite"],
+    "club invite advisor apply": ["ehall.club.advisor.invite"],
+    "club member role apply": ["ehall.club.member.role"],
+    "club member remove apply": ["ehall.club.member.remove"],
+    "club advisor remove apply": ["ehall.club.advisor.remove"],
+    "club founding submit apply": ["ehall.club.founding.submit"],
   };
   if (command === "tis selection apply") return ["tis.cart.update", "tis.drop", "tis.bid"];
   return [...(direct[command] ?? [])];

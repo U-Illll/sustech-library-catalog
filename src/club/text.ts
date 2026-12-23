@@ -1,4 +1,5 @@
 import type { ClubAdvisorsResult, ClubDetail, ClubMembersResult, ClubMineResult, ClubRecord } from "./client.js";
+import type { ClubMutationPlan, ClubVerification } from "./writes.js";
 
 export function maskSid(value: unknown): string {
   const text = typeof value === "string" ? value.trim() : "";
@@ -155,5 +156,40 @@ export function formatClubMine(result: ClubMineResult): string {
   for (const row of result.pendingApplication) {
     lines.push(`  - application · ${truncate(row.STMC ?? row.WID, 100)}`);
   }
+  return lines.join("\n");
+}
+
+
+export function formatClubWritePreview(plan: ClubMutationPlan): string {
+  const lines = [`${plan.command} · preview`, `  Summary  ${plan.summary}`];
+  plan.steps.forEach((step, index) => {
+    lines.push(`  Step ${index + 1}  ${step.label} → POST ${step.path}`);
+    for (const [key, value] of Object.entries(step.data)) {
+      const text = String(value).replace(/\s+/gu, " ");
+      lines.push(`    ${key} = ${text.length > 120 ? `${text.slice(0, 119)}…` : text}`);
+    }
+  });
+  lines.push("Nothing was submitted. Re-run the same command with apply and --confirm to execute this plan.");
+  return lines.join("\n");
+}
+
+export function formatClubWriteOutcome(
+  plan: ClubMutationPlan,
+  acks: Record<string, unknown>[],
+  verification: ClubVerification,
+): string {
+  const ackSummary = acks
+    .map((ack) => (typeof ack.code === "string" ? `code ${ack.code}` : ack.success === true ? "success" : "ok"))
+    .join(", ");
+  const rest: Record<string, unknown> = { ...verification };
+  delete rest.verified;
+  const tail = JSON.stringify(rest);
+  const lines = [
+    `${plan.command} · applied`,
+    `  Summary   ${plan.summary}`,
+    `  Steps     ${plan.steps.length} posted (${ackSummary || "no ack fields"})`,
+    `  Verified  ${verification.verified ? "yes — the read-back confirmed the change" : "no — read-back did not confirm the change; check ehall before retrying"}`,
+  ];
+  if (tail && tail !== "{}") lines.push(`  Evidence  ${tail.length > 300 ? `${tail.slice(0, 299)}…` : tail}`);
   return lines.join("\n");
 }

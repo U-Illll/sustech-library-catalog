@@ -185,6 +185,22 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("club members", "List one club's member records with role, grade, department, college, and membership status.", "read", { authentication: "sustech-cas", status: "preview" }),
   capability("club advisors", "List one club's guidance-teacher records; contact details are masked unless --reveal is passed.", "read", { authentication: "sustech-cas", status: "preview" }),
   capability("club mine", "Read the authenticated student's active club-leadership records and any in-progress founding application.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("club join preview", "Run live club checks and print the exact 加入社团 application payload without submitting anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club join apply", "Submit the reviewed 加入社团 application to ehall, including the optional 个人简介/入社理由.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club exit preview", "Run live club checks and print the exact 退出社团 application payload without submitting anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club exit apply", "Submit the reviewed 退出社团 application to ehall.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club invite member preview", "Print the exact 邀请加入社团 sequence (application record + approval record + invite endpoint, optional email) without sending it.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club invite member apply", "Submit the reviewed 邀请加入社团 sequence: invitation record, approval record, invite endpoint, and optional email.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club invite advisor preview", "Print the exact 邀请担任社团指导老师 sequence (application record + approval record + sq_tjzdls, optional email) without sending it.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club invite advisor apply", "Submit the reviewed 邀请担任社团指导老师 sequence: invitation record, approval record, sq_tjzdls, and optional email.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club member role preview", "Check the target member and print the exact up_zw role change (副社长/成员) without submitting it.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club member role apply", "Change one club member's role between 副社长 and 成员 via up_zw.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club member remove preview", "Check one member record and print the exact removal payloads (scyqjl + T_XG_NKD_STGL_STCY_DELETE) without submitting them.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club member remove apply", "Remove one member record from the club via scyqjl + T_XG_NKD_STGL_STCY_DELETE.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club advisor remove preview", "Check one advisor record and print the exact removal payloads (scyqjl + T_XG_NKD_STGL_STZDLS_DELETE) without submitting them.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club advisor remove apply", "Remove one advisor record from the club via scyqjl + T_XG_NKD_STGL_STZDLS_DELETE.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("club founding submit preview", "Print the exact 成立社团 submission payloads (T_XG_NKD_STGL_STXX_SAVE + STSQCL/submit_stxx) after checking STZC without submitting them.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("club founding submit apply", "Save the club record and submit the founding application via STSQCL/submit_stxx, then read the flow state back.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
 ] as const;
 
 function capability(

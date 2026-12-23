@@ -260,6 +260,46 @@ export class ClubClient {
       missing,
     };
   }
+
+  /** Form POST against a club write endpoint; validates `code`/`success` when present. */
+  public async postForm(path: string, data: Record<string, string | number>): Promise<Record<string, unknown>> {
+    const payload = await this.session.postJsonOrEmpty(path, data);
+    if (typeof payload !== "object" || payload === null) {
+      throw new CliError(`Unexpected ${path} response.`, "SERVICE_PROTOCOL_ERROR", 1, { path });
+    }
+    const record = payload as Record<string, unknown>;
+    if (record.code !== undefined && record.code !== "0") {
+      throw new CliError(`The club service rejected ${path}.`, "SERVICE_REJECTED", 1, {
+        path,
+        code: typeof record.code === "string" ? record.code : String(record.code),
+        message: typeof record.msg === "string" ? record.msg : undefined,
+      });
+    }
+    if (record.success === false) {
+      throw new CliError(`The club service rejected ${path}.`, "SERVICE_REJECTED", 1, { path });
+    }
+    return record;
+  }
+
+  /** Current student profile as returned by the club app (`Util/getMyInfo.do`). */
+  public async myInfo(): Promise<Record<string, unknown>> {
+    const payload = await this.session.postJsonOrEmpty(`${CLUB_ROOT}/Util/getMyInfo.do`);
+    if (typeof payload !== "object" || payload === null) {
+      throw new CliError("Unexpected Util/getMyInfo.do response.", "SERVICE_PROTOCOL_ERROR", 1, {});
+    }
+    return payload as Record<string, unknown>;
+  }
+
+  /** 我的申请记录 (`stxx_cxwsqjrdst`): LB=1 入社申请, LB=2 退社申请. */
+  public async myApplications(lb: "1" | "2"): Promise<Record<string, unknown>[]> {
+    const result = await this.queryPage("stxx", "stxx_cxwsqjrdst", { LB: lb, pageNumber: 1, pageSize: 100 });
+    return result.rows;
+  }
+
+  /** Flow state of a founding application (`STSQCL/getFlowCache.do`). */
+  public async flowCache(stid: string): Promise<unknown> {
+    return this.session.postJsonOrEmpty(`${CLUB_ROOT}/STSQCL/getFlowCache.do`, { WID: stid });
+  }
 }
 
 export function clubCompleteness(

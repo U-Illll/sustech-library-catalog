@@ -34,5 +34,8 @@ export function inferCommandName(argv: string[]): string {
   ) {
     return positionals.slice(0, 3).join(" ");
   }
+  if (group === "club" && ["invite", "member", "advisor", "founding"].includes(command)) {
+    return positionals.slice(0, 4).join(" ");
+  }
   return positionals.slice(0, 2).join(" ");
 }

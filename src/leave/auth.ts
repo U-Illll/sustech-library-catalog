@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Credentials } from "../core/credentials.js";
 import { CliError } from "../core/errors.js";
-import { USER_AGENT } from "../core/version.js";
+import { SessionCache } from "../core/session-cache.js";
+import { applyBrowserHeaders } from "../core/fingerprint.js";
+import { browserDispatcher } from "../core/tls-dispatcher.js";
+import { CookieJar } from "../sso/cookies.js";
 import { decodePng } from "../sso/png.js";
 import { SLIDER_MIN_SCORE, sliderPointPayload, solveSliderPuzzle, type SliderPuzzleResult } from "../sso/cas-slider.js";
 
@@ -15,52 +18,10 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const CAS_LOGIN_MARKER = /cas\.sustech\.edu\.cn\/cas\/login/u;
 const CAS_LOGIN_PAGE_TITLE = /<title>\s*Login\s*-\s*Central Authentication Service/u;
 
-interface Cookie {
-  name: string;
-  value: string;
-  domain: string;
-  path: string;
-}
-
-class CookieJar {
-  private readonly cookies = new Map<string, Cookie>();
-
-  public add(response: Response, responseUrl: string): void {
-    const headers = response.headers as Headers & { getSetCookie?: () => string[] };
-    const values = headers.getSetCookie?.() ?? singleSetCookie(headers);
-    const defaultDomain = new URL(responseUrl).hostname;
-
-    for (const raw of values) {
-      const [first, ...attributes] = raw.split(";");
-      if (!first) continue;
-      const delimiter = first.indexOf("=");
-      if (delimiter <= 0) continue;
-      const name = first.slice(0, delimiter).trim();
-      const value = first.slice(delimiter + 1).trim();
-      let domain = defaultDomain;
-      let path = "/";
-      for (const attribute of attributes) {
-        const eq = attribute.indexOf("=");
-        const attributeName = (eq >= 0 ? attribute.slice(0, eq) : attribute).trim().toLowerCase();
-        const attributeValue = eq >= 0 ? attribute.slice(eq + 1).trim() : "";
-        if (attributeName === "domain" && attributeValue) domain = attributeValue.replace(/^\./u, "").toLowerCase();
-        if (attributeName === "path" && attributeValue) path = attributeValue;
-      }
-      this.cookies.set(`${name}|${domain}|${path}`, { name, value, domain, path });
-    }
-  }
-
-  public header(url: URL): string | undefined {
-    const values = [...this.cookies.values()]
-      .filter((cookie) => domainMatches(url.hostname, cookie.domain) && url.pathname.startsWith(cookie.path))
-      .map((cookie) => `${cookie.name}=${cookie.value}`);
-    return values.length > 0 ? values.join("; ") : undefined;
-  }
-}
-
 export interface EhallSessionConfig {
   baseUrl?: string;
   timeoutMs?: number;
+  sessionCache?: { configDir?: string };
 }
 
 /**
@@ -76,6 +37,8 @@ export class EhallSession {
   private readonly baseUrl: URL;
   private readonly cookies = new CookieJar();
   private readonly timeoutMs: number;
+  private readonly cache?: SessionCache;
+  private cacheWrite: Promise<boolean> = Promise.resolve(false);
   private authenticated = false;
 
   public constructor(
@@ -89,6 +52,9 @@ export class EhallSession {
     }
     this.baseUrl = url;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (config.sessionCache) {
+      this.cache = new SessionCache(credentials, `${url.origin}/xgxsfw`, config.sessionCache.configDir);
+    }
   }
 
   public get sid(): string {
@@ -97,6 +63,20 @@ export class EhallSession {
 
   public async login(): Promise<void> {
     if (this.authenticated) return;
+
+    if (this.cache) {
+      const restored = this.cookies.restore(await this.cache.load(), this.baseUrl);
+      if (restored) {
+        const cached = await this.verifySession();
+        if (cached.verified) {
+          this.authenticated = true;
+          await this.persistCookies();
+          return;
+        }
+      }
+      await this.cache.clear().catch(() => undefined);
+      this.cookies.clear();
+    }
 
     const serviceUrl = `${this.baseUrl.origin}/login`;
     const adapterUrl = `${this.baseUrl.origin}/amp-auth-adapter/login?service=${encodeURIComponent(serviceUrl)}`;
@@ -117,9 +97,18 @@ export class EhallSession {
       await this.loginViaCas(new URL(location, adapterUrl).toString());
     }
 
-    // Verify the resulting session. The historical getConfigUserInfo probe stops echoing the
-    // student id when its server-side user lookup breaks, so fall back to the authed-only
-    // service-center feed whose hasLogin flag is reliable.
+    const verification = await this.verifySession();
+    if (!verification.verified) {
+      throw new CliError("The ehall session could not be verified after sign-in.", "AUTHENTICATION_FAILED", 2, verification.detail);
+    }
+    this.authenticated = true;
+    await this.persistCookies();
+  }
+
+  /** Verifies the current cookie jar against the ehall probe / service-centre login flag. */
+  private async verifySession(): Promise<{ verified: boolean; detail: Record<string, unknown> }> {
+    // The historical getConfigUserInfo probe stops echoing the student id when its server-side
+    // user lookup breaks, so fall back to the authed-only service-center feed's hasLogin flag.
     const probe = await this.requestRaw(
       `${this.baseUrl.origin}/xgxsfw/sys/swpubapp/userinfo/getConfigUserInfo.do?USERID=${encodeURIComponent(this.credentials.sid)}`,
       { method: "POST" },
@@ -153,10 +142,26 @@ export class EhallSession {
         bodySample: collapseText(fallbackText).slice(0, 160),
       };
     }
-    if (!verified) {
-      throw new CliError("The ehall session could not be verified after sign-in.", "AUTHENTICATION_FAILED", 2, detail);
-    }
-    this.authenticated = true;
+    return { verified, detail };
+  }
+
+  private async persistCookies(): Promise<boolean> {
+    if (!this.cache) return false;
+    this.cacheWrite = this.cacheWrite.then(async () => {
+      const snapshot = this.cookies.snapshot(this.baseUrl);
+      if (snapshot.length === 0) {
+        await this.cache!.clear();
+        return false;
+      }
+      await this.cache!.save(snapshot);
+      return true;
+    }).catch(() => false);
+    return this.cacheWrite;
+  }
+
+  private async invalidateCache(): Promise<void> {
+    if (!this.cache) return;
+    await this.cache.clear().catch(() => undefined);
   }
 
   /** Solve the CAS aj-captcha blockPuzzle slider in the same cookie jar and return `captchaVerification`. */
@@ -320,6 +325,8 @@ export class EhallSession {
     let response = await this.requestRaw(url, init);
     if (this.looksLikeSignInWall(response)) {
       this.authenticated = false;
+      this.cookies.clear();
+      await this.invalidateCache();
       await this.login();
       response = await this.requestRaw(url, init);
     }
@@ -400,11 +407,13 @@ export class EhallSession {
     const headers = new Headers(init.headers);
     const cookie = this.cookies.header(parsed);
     if (cookie) headers.set("cookie", cookie);
-    headers.set("user-agent", USER_AGENT);
+    applyBrowserHeaders(headers, parsed, (init.method ?? "GET").toUpperCase());
     const signal = init.signal ?? AbortSignal.timeout(this.timeoutMs);
+    const dispatcher = browserDispatcher();
     let response: Response;
     try {
-      response = await fetch(url, { ...init, headers, redirect: "manual", signal });
+      const requestInit = { ...init, headers, redirect: "manual" as const, signal, ...(dispatcher ? { dispatcher } : {}) };
+      response = await fetch(url, requestInit as RequestInit);
     } catch (error) {
       const timedOut = signal.aborted;
       throw new CliError(
@@ -422,11 +431,6 @@ export class EhallSession {
 function sliderSolverEnabled(): boolean {
   const value = process.env.SUSTECH_CAS_SLIDER?.trim().toLowerCase();
   return value !== "0" && value !== "false" && value !== "off";
-}
-
-function singleSetCookie(headers: Headers): string[] {
-  const value = headers.get("set-cookie");
-  return value ? [value] : [];
 }
 
 function collapseText(value: string): string {
