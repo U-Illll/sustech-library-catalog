@@ -379,6 +379,11 @@ import {
   type PmsPrintUploadOptions,
   type ServiceAdapter,
 } from "./services/index.js";
+import { LibraryLoansClient, formatLibraryCounters, formatLibraryInside, formatLibraryLoans, parseLibraryInside, type LibraryLoanType } from "./library/loans.js";
+import { CleClient, cleSessionConfig } from "./cle/client.js";
+import { TisEvaluationWriter, formatEvaluationForm } from "./tis/evaluation-write.js";
+import { formatCleQuota, formatCleReservations } from "./cle/text.js";
+import { createFetchAdapter, fetchText } from "./services/base.js";
 import {
   formatBookingMeetings,
   formatBookingCreatePreview,
@@ -568,6 +573,11 @@ Usage:
   sustech library search QUERY [--limit N] [--browser [--interactive]]
   sustech library detail CONTEXT:DOC_ID [--browser [--interactive]]
   sustech library search-url QUERY [--limit N]
+  sustech library inside
+  sustech library account [--credentials-file PATH]
+  sustech library loans [--type active|history] [--bulk N] [--credentials-file PATH]
+  sustech library renew preview LOAN_ID [--credentials-file PATH]
+  sustech library renew apply LOAN_ID --confirm
   sustech library local search QUERY [--limit N] [--data DIR]
   sustech library local get MMS [--data DIR]
   sustech library local similar MMS [--limit N] [--data DIR]
@@ -627,6 +637,9 @@ Usage:
   sustech tis classroom live ROOM [--semester YYYY-YYYY-N]
   sustech tis classroom now ROOM [--semester YYYY-YYYY-N]
   sustech tis evals [--semester YYYY-YYYY-N] [--status all|pending|draft|submitted]
+  sustech tis eval form RWH [--semester YYYY-YYYY-N] [--credentials-file PATH]
+  sustech tis eval save RWH --file ANSWERS.json [--semester YYYY-YYYY-N] [--credentials-file PATH]
+  sustech tis eval submit RWH --file ANSWERS.json --confirm [--semester YYYY-YYYY-N]
   sustech tis ical [--include schedule|exams|deadlines|holidays ...] [--semester YYYY-YYYY-N] [--week-one-monday YYYY-MM-DD|--teaching-start YYYY-MM-DD] [--calendar-level undergraduate|graduate] [--calendar-name NAME] [--destination PATH [--overwrite]]
   sustech tis degree progress [--details]
   sustech tis degree missing [--semester YYYY-YYYY-N]
@@ -683,6 +696,8 @@ Usage:
   sustech ecard balance [--credentials-file PATH]
   sustech ecard bills [--credentials-file PATH]
   sustech ecard recharge-url [--amount N]
+  sustech cle reservations [--credentials-file PATH]
+  sustech cle quota [--credentials-file PATH]
 
 Output:
   Text is the default for people. Agents should pass --json; bulk consumers can pass --jsonl.
@@ -709,6 +724,7 @@ type Values = OutputFlags & {
   rwh?: string;
   bid?: string;
   amount?: string;
+  bulk?: string;
   confirm?: boolean;
   week?: string;
   all?: boolean;
@@ -1016,6 +1032,10 @@ async function main(argv: string[]): Promise<void> {
   }
   if (group === "ecard") {
     await runEcard(parsed.positionals, values, output);
+    return;
+  }
+  if (group === "cle") {
+    await runCle(parsed.positionals, values, output);
     return;
   }
   if (group === "calendar") {
@@ -1538,6 +1558,71 @@ async function main(argv: string[]): Promise<void> {
       text: formatEvaluationStatuses(evaluations, summary),
       items: evaluations,
       summary: { semester: semester.value, status, ...summary },
+    }, output);
+    return;
+  }
+  if (command === "eval" && operation === "form" && parsed.positionals.length === 4) {
+    const rwh = inlineText(parsed.positionals[3], "rwh", 256);
+    const semester = parseSemester(values.semester);
+    const writer = await tisEvaluationWriter(values);
+    const task = await writer.findTask(rwh, semester.value);
+    const form = await writer.load(task);
+    const view = writer.toView(form);
+    writeSuccess({
+      command: "tis eval form",
+      data: view,
+      text: formatEvaluationForm(view),
+      items: view.questions,
+      summary: { rwh: view.rwh, taskId: view.taskId, editable: view.editable, pages: view.pages.length, questions: view.questions.length },
+    }, output);
+    return;
+  }
+  if (command === "eval" && (operation === "save" || operation === "submit") && parsed.positionals.length === 4) {
+    const rwh = inlineText(parsed.positionals[3], "rwh", 256);
+    const semester = parseSemester(values.semester);
+    const answersPath = required(values.file, "--file");
+    let rawAnswers: string;
+    try {
+      rawAnswers = await readFile(resolvePath(answersPath), "utf8");
+    } catch (error) {
+      throw new CliError("Could not read the evaluation answers file.", "USAGE", 2, {
+        file: answersPath,
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
+    let parsedAnswers: unknown;
+    try {
+      parsedAnswers = JSON.parse(rawAnswers) as unknown;
+    } catch {
+      throw new CliError("The evaluation answers file must contain a JSON object.", "USAGE", 2, { file: answersPath });
+    }
+    if (!parsedAnswers || typeof parsedAnswers !== "object" || Array.isArray(parsedAnswers)) {
+      throw new CliError("The evaluation answers file must contain a JSON object keyed by question key.", "USAGE", 2, { file: answersPath });
+    }
+    const answers = parsedAnswers as Record<string, unknown>;
+    const writer = await tisEvaluationWriter(values);
+    if (operation === "save") {
+      const result = await writer.saveDraft(rwh, answers, semester.value);
+      writeSuccess({
+        command: "tis eval save",
+        data: { rwh, semester, mutation: true, ...result },
+        text: `Teaching evaluation draft saved · ${rwh} · pages ${result.pages} · answered ${result.answers}`,
+        summary: { rwh, semester: semester.value, saved: true, pages: result.pages, answers: result.answers },
+      }, output);
+      return;
+    }
+    if (!values.confirm) {
+      throw new ConfirmationRequiredError(
+        "TIS teaching evaluation submission",
+        "TIS evaluation submission writes your final evaluation. Re-run with --confirm after reviewing the form.",
+      );
+    }
+    const result = await writer.submit(rwh, answers, semester.value);
+    writeSuccess({
+      command: "tis eval submit",
+      data: { rwh, semester, mutation: true, ...result },
+      text: `Teaching evaluation submitted · ${rwh} · task ${result.taskId} · status ${result.status}`,
+      summary: { rwh, semester: semester.value, submitted: true, taskId: result.taskId, status: result.status },
     }, output);
     return;
   }
@@ -2604,6 +2689,11 @@ async function tisClient(values: Values): Promise<TisClient> {
   return new TisClient(session);
 }
 
+async function tisEvaluationWriter(values: Values): Promise<TisEvaluationWriter> {
+  const { session } = await authenticatedSession(values);
+  return new TisEvaluationWriter(session);
+}
+
 async function runTransit(
   positionals: string[],
   values: Values,
@@ -3377,6 +3467,45 @@ async function runEcard(
     return;
   }
   throw usageError("Usage: sustech ecard balance | bills | recharge-url [--amount N] [--credentials-file PATH]");
+}
+
+async function cleSessionFromValues(values: Values): Promise<CleClient> {
+  const credentials = await resolvedCredentials(values);
+  const session = new EhallSession(credentials, cleSessionConfig({ sessionCache: {} }));
+  return new CleClient(session);
+}
+
+async function runCle(
+  positionals: string[],
+  values: Values,
+  output: ReturnType<typeof resolveOutputOptions>,
+): Promise<void> {
+  const command = positionals[1];
+  if (command === "reservations" && positionals.length === 2) {
+    const client = await cleSessionFromValues(values);
+    await client.bootstrap();
+    const [reservations, quota] = await Promise.all([client.reservations(), client.quota()]);
+    writeSuccess({
+      command: "cle reservations",
+      data: { quota, total: reservations.length, reservations },
+      text: `${formatCleQuota(quota)}\n${formatCleReservations(reservations, quota)}`,
+      items: reservations,
+      summary: { total: reservations.length, allowedPerSemester: quota.allowedPerSemester },
+    }, output);
+    return;
+  }
+  if (command === "quota" && positionals.length === 2) {
+    const client = await cleSessionFromValues(values);
+    const quota = await client.quota();
+    writeSuccess({
+      command: "cle quota",
+      data: quota,
+      text: formatCleQuota(quota),
+      summary: { allowedPerSemester: quota.allowedPerSemester, semester: quota.semester || undefined },
+    }, output);
+    return;
+  }
+  throw usageError("Usage: sustech cle reservations | quota [--credentials-file PATH]");
 }
 
 async function runCalendar(
@@ -6616,6 +6745,73 @@ async function runLibrary(
   output: ReturnType<typeof resolveOutputOptions>,
 ): Promise<void> {
   const command = positionals[1];
+  if (command === "inside" && positionals.length === 2) {
+    let html: string;
+    try {
+      html = await fetchText(createFetchAdapter(), "https://lib.sustech.edu.cn/main.htm", { signal: AbortSignal.timeout(10_000) });
+    } catch (error) {
+      throw new CliError("Could not read the library homepage for the inside headcount.", "LIBRARY_INSIDE_UNAVAILABLE", 1, {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
+    const inside = parseLibraryInside(html);
+    writeSuccess({
+      command: "library inside",
+      data: inside,
+      text: formatLibraryInside(inside),
+      summary: { total: inside.total, places: inside.places.length, hours: inside.hours || undefined },
+    }, output);
+    return;
+  }
+  if (command === "account" && positionals.length === 2) {
+    const client = new LibraryLoansClient(await resolvedCredentials(values));
+    const counters = await client.counters();
+    writeSuccess({
+      command: "library account",
+      data: counters,
+      text: formatLibraryCounters(counters),
+      summary: { loans: counters.loans, historyLoans: counters.historyLoans, requests: counters.requests, fines: counters.fines },
+    }, output);
+    return;
+  }
+  if (command === "loans" && positionals.length === 2) {
+    const rawType = (values.type ?? "active").trim();
+    if (rawType !== "active" && rawType !== "history") throw usageError("--type must be active or history for library loans.");
+    const type = rawType as LibraryLoanType;
+    const bulk = values.bulk === undefined ? 50 : parsePositiveInteger(values.bulk, 50, "--bulk");
+    if (bulk > 200) throw usageError("--bulk cannot exceed 200 for library loans.");
+    const client = new LibraryLoansClient(await resolvedCredentials(values));
+    const loans = await client.loans(type, bulk);
+    writeSuccess({
+      command: "library loans",
+      data: { type, bulk, total: loans.length, loans },
+      text: formatLibraryLoans(loans, type),
+      items: loans,
+      summary: { type, total: loans.length },
+    }, output);
+    return;
+  }
+  if (command === "renew" && (positionals[2] === "preview" || positionals[2] === "apply") && positionals.length === 4) {
+    const loanId = inlineText(positionals[3], "loan id", 256);
+    const apply = positionals[2] === "apply";
+    if (apply && !values.confirm) {
+      throw new ConfirmationRequiredError(
+        "Library loan renewal",
+        "Library loan renewal changes the due date and consumes the book's renewal quota. Re-run with --confirm after reviewing the preview.",
+      );
+    }
+    const client = new LibraryLoansClient(await resolvedCredentials(values));
+    const result = await client.renew(loanId, apply);
+    writeSuccess({
+      command: `library renew ${apply ? "apply" : "preview"}`,
+      data: { loanId, mode: apply ? "apply" : "preview", ...result },
+      text: apply
+        ? `Library renew · 已提交续借 · ${loanId}\n${JSON.stringify(result, null, 2)}`
+        : `Library renew preview (dry run, nothing changed)\n  POST ${String(result.url ?? "")}\n  body ${JSON.stringify(result.body ?? {})}`,
+      summary: { loanId, mode: apply ? "apply" : "preview" },
+    }, output);
+    return;
+  }
   if (command === "local") {
     await runLibraryLocal(positionals.slice(2), values, output);
     return;

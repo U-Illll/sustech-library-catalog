@@ -159,6 +159,7 @@ export const CLI_PARSE_OPTIONS = {
   assignment: { type: "string" },
   filename: { type: "string" },
   amount: { type: "string" },
+  bulk: { type: "string" },
 } as const;
 
 export type CliOptionName = keyof typeof CLI_PARSE_OPTIONS;
@@ -251,6 +252,14 @@ export const COMMAND_OPTIONS: Readonly<Record<string, readonly CliOptionName[]>>
   "library search": ["limit", "browser", "interactive"],
   "library detail": ["browser", "interactive"],
   "library search-url": ["limit"],
+  "library inside": [],
+  "library account": ["credentials-file"],
+  "library loans": ["type", "bulk", "credentials-file"],
+  "library renew preview": ["credentials-file"],
+  "library renew apply": ["credentials-file", "confirm"],
+  "tis eval form": ["semester", "credentials-file"],
+  "tis eval save": ["file", "semester", "credentials-file"],
+  "tis eval submit": ["file", "semester", "credentials-file", "confirm"],
   "library local search": ["limit", "data"],
   "library local get": ["data"],
   "library local similar": ["limit", "data"],
@@ -381,4 +390,6 @@ export const COMMAND_OPTIONS: Readonly<Record<string, readonly CliOptionName[]>>
   "ecard balance": ["credentials-file"],
   "ecard bills": ["credentials-file"],
   "ecard recharge-url": ["amount"],
+  "cle reservations": ["credentials-file"],
+  "cle quota": ["credentials-file"],
 };

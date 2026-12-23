@@ -22,6 +22,8 @@ export interface CasServiceConfig {
   submitValue?: string | null;
   allowedRedirectHosts?: readonly string[];
   timeoutMs?: number;
+  /** Optional undici dispatcher for hosts whose TLS needs extra options (e.g. Primo legacy renegotiation). */
+  dispatcher?: unknown;
   sessionCache?: {
     validationPath: string;
     configDir?: string;
@@ -449,7 +451,11 @@ export class CasSession {
 
       let response: Response;
       try {
-        response = await fetch(currentUrl, { method, headers, body, redirect: "manual", signal });
+        const dispatcher = this.config.dispatcher as RequestInit["dispatcher"];
+        response = await fetch(currentUrl, {
+          method, headers, body, redirect: "manual", signal,
+          ...(dispatcher ? { dispatcher } : {}),
+        });
       } catch (error) {
         const timedOut = signal.aborted;
         throw new CliError(

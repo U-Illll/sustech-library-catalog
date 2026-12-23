@@ -6,6 +6,9 @@ All notable changes to `sustech-cli` are documented in this file.
 
 ### Added
 
+- 新增 `library inside`（lib 主页馆内人数）、`library account|loans|renew preview|apply`（Primo my-account 借阅/计数/续借；自带 legacy TLS agent 解决 Primo 服务器不支持安全重协商的问题；续借必须 `--confirm`）。
+- 新增 `cle reservations|quota`（语言辅导 CLE）：通过 EhallSession 的 dxggyw 服务登录并重放页面只读预热序列后读取 EMAP 模型；`EhallSessionConfig` 新增 `serviceUrl`/`cacheScope` 供不同 ehall 应用隔离会话缓存。
+- 新增 `tis eval form|save|submit`：读问卷（多页 nextid）、草稿保存与最终提交，移植自 sustech-mobile `EvaluationApi.kt`（含必填/取值范围校验、逐页 receipts 与读回比对；提交需 `--confirm`）。
 - 校园卡（一卡通）只读命令，端口自 sustech-mobile 的 Kotlin 源码（EcardApi.kt）：
   `ecard balance [--credentials-file PATH]`（姓名/学工号/账户余额/学校/专业/班级）、
   `ecard bills [--credentials-file PATH]`（消费流水，跳过页面内联 script 模板）、

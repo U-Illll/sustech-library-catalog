@@ -23,6 +23,10 @@ export interface EhallSessionConfig {
   baseUrl?: string;
   timeoutMs?: number;
   sessionCache?: { configDir?: string };
+  /** CAS service callback; defaults to `<origin>/login` (e.g. an ehall app page for CLE). */
+  serviceUrl?: string;
+  /** Session-cache scope; defaults to `<origin>/xgxsfw`. Use a distinct value per ehall app. */
+  cacheScope?: string;
 }
 
 /**
@@ -38,6 +42,7 @@ export class EhallSession {
   private readonly baseUrl: URL;
   private readonly cookies = new CookieJar();
   private readonly timeoutMs: number;
+  private readonly serviceUrl: string;
   private readonly cache?: SessionCache;
   private cacheWrite: Promise<boolean> = Promise.resolve(false);
   private authenticated = false;
@@ -53,8 +58,9 @@ export class EhallSession {
     }
     this.baseUrl = url;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.serviceUrl = config.serviceUrl ?? `${url.origin}/login`;
     if (config.sessionCache) {
-      this.cache = new SessionCache(credentials, `${url.origin}/xgxsfw`, config.sessionCache.configDir);
+      this.cache = new SessionCache(credentials, config.cacheScope ?? `${url.origin}/xgxsfw`, config.sessionCache.configDir);
     }
   }
 
@@ -79,7 +85,7 @@ export class EhallSession {
       this.cookies.clear();
     }
 
-    const serviceUrl = `${this.baseUrl.origin}/login`;
+    const serviceUrl = this.serviceUrl;
     const adapterUrl = `${this.baseUrl.origin}/amp-auth-adapter/login?service=${encodeURIComponent(serviceUrl)}`;
     const adapter = await this.requestRaw(adapterUrl);
     const location = adapter.headers.get("location");

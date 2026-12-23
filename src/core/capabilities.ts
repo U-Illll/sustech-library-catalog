@@ -99,6 +99,11 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("library search", "Search public Primo metadata through the normalized JSON path or an explicitly selected ephemeral browser session.", "read", { status: "preview" }),
   capability("library detail", "Read one exact-context Primo record through public JSON or an explicitly selected human-only browser path.", "read", { status: "preview" }),
   capability("library search-url", "Build a browser handoff URL for Primo without fabricating catalog results.", "plan", { network: false, status: "preview" }),
+  capability("library inside", "Read the live library inside headcount by building from the lib.sustech.edu.cn homepage.", "read", { status: "preview" }),
+  capability("library account", "Read the signed-in library account counters (loans, history, requests, fines) through Primo my-account.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("library loans", "List the signed-in library loans (active or history) through Primo my-account.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("library renew preview", "Preview one library loan renewal without sending the write.", "plan", { authentication: "sustech-cas", network: false, status: "preview" }),
+  capability("library renew apply", "Renew one library loan, consuming its renewal quota, only with --confirm.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
   capability("library local search", "Search the bundled offline SUSTech library catalog (TF-IDF keyword index) without network access.", "local", { network: false, status: "preview" }),
   capability("library local get", "Read one offline library catalog record with location, call-number labels, cluster and Primo identity.", "local", { network: false, status: "preview" }),
   capability("library local similar", "Find semantic neighbours of one offline library catalog record using the bundled int8 vectors.", "local", { network: false, status: "preview" }),
@@ -216,6 +221,11 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("ecard balance", "Read the campus card (一卡通) account summary including the current balance.", "read", { authentication: "sustech-cas", status: "preview" }),
   capability("ecard bills", "Read the campus card (一卡通) transaction list.", "read", { authentication: "sustech-cas", status: "preview" }),
   capability("ecard recharge-url", "Build the WeChat-only campus card recharge link, optionally with a preset amount, without contacting any service.", "read", { network: false, status: "preview" }),
+  capability("cle reservations", "Read the language-centre tutoring reservations for the signed-in student through the ehall CLE app.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("cle quota", "Read the language-centre tutoring per-semester quota and reservation window.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("tis eval form", "Read a TIS teaching-evaluation form (questions/options/current answers) for one course RWH.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("tis eval save", "Save a TIS teaching-evaluation draft after validating answers against the loaded form and verifying the readback.", "mutation", { authentication: "sustech-cas", status: "preview" }),
+  capability("tis eval submit", "Submit a TIS teaching evaluation after validating all required answers; requires --confirm.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
 ] as const;
 
 function capability(
