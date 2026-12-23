@@ -34,9 +34,14 @@ sustech auth login --sid 12410000 --password-stdin --service bb
 Do not place a literal password in shell history.
 
 Fresh CAS login is not always password-only. If CAS serves an interactive slide
-CAPTCHA, the CLI stops before password submission and returns
-`CAS_INTERACTIVE_CHALLENGE_REQUIRED`. It does not attempt to bypass that
-challenge.
+CAPTCHA, the CLI requests a `blockPuzzle` challenge from the CAS captcha API,
+solves the jigsaw offset locally (1D normalized cross-correlation over a pure
+TypeScript PNG decoder), submits the encrypted `captchaVerification` with the
+password form, and also completes the follow-up `proceed` notice page when CAS
+interposes one. Up to three challenge attempts are made in the same cookie jar;
+if none passes, the CLI fails with `CAS_INTERACTIVE_CHALLENGE_REQUIRED` and does
+not retry the password POST. Set `SUSTECH_CAS_SLIDER=0` to skip the solver and
+keep the upstream fail-closed behaviour.
 
 For Blackboard only, `auth check` and `doctor --live` also support a separate
 read-only browser-backed verification path. Use `--browser` to request that
@@ -53,8 +58,9 @@ After a successful CLI login, subsequent BB commands reuse the encrypted cookie
 cache instead of submitting the password to CAS again. Each new session checks
 `/learn/api/public/v1/users/me` and verifies the account before using the cache.
 Expired or rejected cookies are discarded and the CLI signs in again; a network
-outage does not trigger another password login. CAPTCHA still requires manual
-completion through the official browser page.
+outage does not trigger another password login. A slider CAPTCHA is attempted
+by the bundled solver (see above); if it still fails, complete the challenge
+manually through the official browser page.
 
 The cache lives under `sessions/` in the configuration directory described below,
 with separate entries for each profile, SID, and service. Files use mode `0600`

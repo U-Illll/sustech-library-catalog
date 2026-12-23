@@ -4,6 +4,16 @@ All notable changes to `sustech-cli` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- CAS slider CAPTCHA solver (fork): when CAS returns the aj-captcha
+  `blockPuzzle` challenge, the CLI fetches `/captcha/api/get`, solves the
+  jigsaw offset locally (pure TypeScript PNG decoder + 1D NCC, no external
+  dependency), submits `/captcha/api/check`, and includes the encrypted
+  `captchaVerification` in the login form. It also completes CAS's follow-up
+  `proceed` notice page. Three challenge attempts per login, same cookie jar;
+  set `SUSTECH_CAS_SLIDER=0` to keep the upstream fail-closed behaviour.
+
 ### Fixed
 
 - macOS Keychain credentials no longer prompt for the login password on every

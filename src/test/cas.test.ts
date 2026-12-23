@@ -41,6 +41,8 @@ test("generic CAS session rejects non-HTTPS service configuration", () => {
 
 test("generic CAS session stops before submitting a password when an interactive CAPTCHA is required", async () => {
   const originalFetch = globalThis.fetch;
+  const previousSlider = process.env.SUSTECH_CAS_SLIDER;
+  process.env.SUSTECH_CAS_SLIDER = "0";
   let calls = 0;
   globalThis.fetch = async (input) => {
     calls += 1;
@@ -67,6 +69,8 @@ test("generic CAS session stops before submitting a password when an interactive
     assert.equal(calls, 1);
   } finally {
     globalThis.fetch = originalFetch;
+    if (previousSlider === undefined) delete process.env.SUSTECH_CAS_SLIDER;
+    else process.env.SUSTECH_CAS_SLIDER = previousSlider;
   }
 });
 

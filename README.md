@@ -38,8 +38,10 @@ interface.
 
 > [!IMPORTANT]
 > This is an independent community project, not an official SUSTech service.
-> It never bypasses CAPTCHA or other interactive challenges. Review a command
-> before allowing it to change university or local state.
+> Upstream stops at a CAS CAPTCHA; this fork bundles an automatic solver for the
+> CAS `blockPuzzle` slider (set `SUSTECH_CAS_SLIDER=0` to restore the fail-closed
+> upstream behaviour). Review a command before allowing it to change university
+> or local state.
 
 ## Quick Start
 
@@ -69,8 +71,9 @@ sustech tis schedule
 sustech bb deadlines --days 14
 ```
 
-BB commands reuse an encrypted local session until it expires. If CAS requires
-a CAPTCHA and credentials are already stored, complete one manual login with
+BB commands reuse an encrypted local session until it expires. If CAS serves a
+slider CAPTCHA, the bundled solver attempts it automatically; if it still needs
+a browser session and credentials are already stored, complete one manual login with
 `sustech auth check --service bb --browser --interactive`; later BB commands can
 reuse that session. `sustech auth logout` also clears the cached session.
 Choose Chrome or Edge with `--browser-channel chrome|msedge`, or reuse an existing

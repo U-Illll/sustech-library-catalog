@@ -22,6 +22,7 @@ const MUTATION_CONSEQUENCES: Readonly<Record<string, readonly string[]>> = {
   "booking cancel apply": ["booking.cancel"],
   "lib-booking create apply": ["library-booking.create"],
   "lib-booking cancel apply": ["library-booking.cancel"],
+  "leave submit apply": ["ehall.leave.submit"],
   "pms upload apply": ["pms.upload"],
   "pms delete apply": ["pms.delete"],
   "auth login": ["credentials.store"],

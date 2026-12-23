@@ -175,8 +175,11 @@ commands for them.
   requires a master password. It never falls back to plaintext storage or
   session-only kernel keyrings.
 - If CAS responds with an interactive slide CAPTCHA, the shared login layer
-  returns `CAS_INTERACTIVE_CHALLENGE_REQUIRED` before password submission
-  instead of trying to bypass the challenge.
+  solves the aj-captcha `blockPuzzle` challenge (three attempts, same cookie
+  jar) and submits `captchaVerification` with the password form; it also
+  completes the follow-up `proceed` notice page. When the solver cannot pass,
+  or `SUSTECH_CAS_SLIDER=0` disables it, login returns
+  `CAS_INTERACTIVE_CHALLENGE_REQUIRED` before password submission.
 - Remote mutations cover TIS enroll/cart/drop/bid, Blackboard submission,
   eHall and library booking create/cancel, and PMS queue upload/delete. Every
   path requires `--confirm`; file-bound uploads additionally require the

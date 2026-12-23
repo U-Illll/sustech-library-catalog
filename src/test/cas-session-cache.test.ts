@@ -119,14 +119,21 @@ test("concurrent requests share one login instead of submitting the password rep
 });
 
 test("an expired session still stops before password submission when CAS requires CAPTCHA", async () => {
-  await withFixture(async (fixture) => {
-    await fixture.session().get("/read");
-    fixture.validCookie = "expired";
-    fixture.captcha = true;
-    await assert.rejects(fixture.session().get("/read"), { code: "CAS_INTERACTIVE_CHALLENGE_REQUIRED" });
-    assert.equal(fixture.passwordPosts, 1);
-    assert.equal(fixture.loginPages, 2);
-  });
+  const previousSlider = process.env.SUSTECH_CAS_SLIDER;
+  process.env.SUSTECH_CAS_SLIDER = "0";
+  try {
+    await withFixture(async (fixture) => {
+      await fixture.session().get("/read");
+      fixture.validCookie = "expired";
+      fixture.captcha = true;
+      await assert.rejects(fixture.session().get("/read"), { code: "CAS_INTERACTIVE_CHALLENGE_REQUIRED" });
+      assert.equal(fixture.passwordPosts, 1);
+      assert.equal(fixture.loginPages, 2);
+    });
+  } finally {
+    if (previousSlider === undefined) delete process.env.SUSTECH_CAS_SLIDER;
+    else process.env.SUSTECH_CAS_SLIDER = previousSlider;
+  }
 });
 
 test("an upstream outage retains cached cookies and never triggers a fresh password login", async () => {

@@ -1,10 +1,17 @@
+import { randomUUID } from "node:crypto";
 import type { Credentials } from "../core/credentials.js";
 import { CliError } from "../core/errors.js";
 import { USER_AGENT } from "../core/version.js";
 import { SessionCache } from "../core/session-cache.js";
 import { CookieJar, type SessionCookie } from "./cookies.js";
+import { decodePng } from "./png.js";
+import { SLIDER_MIN_SCORE, sliderPointPayload, solveSliderPuzzle, type SliderPuzzleResult } from "./cas-slider.js";
 
 const CAS_BASE = "https://cas.sustech.edu.cn/cas";
+const CAS_ORIGIN = "https://cas.sustech.edu.cn";
+const SLIDER_API_BASE = `${CAS_ORIGIN}/captcha/api`;
+const SLIDER_PROJECT_CODE = "sustech_cas";
+const SLIDER_MAX_ATTEMPTS = 3;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 export interface CasServiceConfig {
@@ -87,17 +94,21 @@ export class CasSession {
         service: this.config.name,
       });
     }
+    let captchaVerification = "";
     if (requiresInteractiveCaptcha(page)) {
-      throw new CliError(
-        "CAS currently requires an interactive CAPTCHA that the CLI will not bypass.",
-        "CAS_INTERACTIVE_CHALLENGE_REQUIRED",
-        2,
-        {
-          service: this.config.name,
-          remediation: "Sign in through the official SUSTech browser page. Password-only CLI authentication is unavailable while this challenge is enabled.",
-          passwordSubmitted: false,
-        },
-      );
+      if (!sliderSolverEnabled()) {
+        throw new CliError(
+          "CAS currently requires an interactive CAPTCHA that the CLI will not bypass.",
+          "CAS_INTERACTIVE_CHALLENGE_REQUIRED",
+          2,
+          {
+            service: this.config.name,
+            remediation: "Sign in through the official SUSTech browser page, or unset SUSTECH_CAS_SLIDER=0 to let the bundled slider solver attempt the challenge.",
+            passwordSubmitted: false,
+          },
+        );
+      }
+      captchaVerification = await this.solveSliderChallenge();
     }
 
     const form = new URLSearchParams({
@@ -107,12 +118,30 @@ export class CasSession {
       _eventId: "submit",
     });
     if (this.config.submitValue !== null) form.set("submit", this.config.submitValue ?? "提交");
+    if (captchaVerification) form.set("g-recaptcha-response", captchaVerification);
 
-    const result = await this.requestRaw(loginUrl, {
+    let result = await this.requestRaw(loginUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: form.toString(),
     });
+    if (result.ok && new URL(result.url).hostname === new URL(CAS_BASE).hostname) {
+      const notice = await result.clone().text();
+      const proceedExecution = /name=["']execution["']\s+value=["']([^"']+)["']/.exec(notice)?.[1];
+      if (proceedExecution && /name=["']_eventId["']\s+value=["']proceed["']/.test(notice)) {
+        const proceedForm = new URLSearchParams({
+          execution: proceedExecution,
+          _eventId: "proceed",
+          continue: "继续",
+          geolocation: "",
+        });
+        result = await this.requestRaw(result.url, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: proceedForm.toString(),
+        });
+      }
+    }
     const finalUrl = new URL(result.url);
     if (!result.ok || finalUrl.hostname !== this.baseUrl.hostname) {
       throw new CliError(
@@ -124,6 +153,82 @@ export class CasSession {
     }
     this.authenticated = true;
     await this.persistCookies();
+  }
+
+  /** Solve the CAS aj-captcha blockPuzzle slider in the same cookie jar and return `captchaVerification`. */
+  private async solveSliderChallenge(): Promise<string> {
+    const clientUid = `slider${randomUUID()}`;
+    const headers = {
+      "content-type": "application/json;charset=UTF-8",
+      "accept-language": "zh-CN",
+      origin: CAS_ORIGIN,
+      referer: `${CAS_BASE}/login`,
+    };
+    let lastDetail: Record<string, unknown> = {};
+    for (let attempt = 1; attempt <= SLIDER_MAX_ATTEMPTS; attempt += 1) {
+      const challengeResponse = await this.requestRaw(`${SLIDER_API_BASE}/get`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          captchaType: "blockPuzzle",
+          clientUid,
+          ts: Date.now(),
+          projectCode: SLIDER_PROJECT_CODE,
+        }),
+      });
+      const challenge = await challengeResponse.json().catch(() => undefined) as
+        | {
+          success?: boolean;
+          repMsg?: string;
+          repData?: { originalImageBase64?: string; jigsawImageBase64?: string; secretKey?: string; token?: string };
+        }
+        | undefined;
+      const repData = challenge?.repData;
+      if (!challenge?.success || !repData?.originalImageBase64 || !repData.jigsawImageBase64 || !repData.secretKey || !repData.token) {
+        lastDetail = { attempt, stage: "get", reason: challenge?.repMsg ?? "empty challenge" };
+        continue;
+      }
+      let point: SliderPuzzleResult;
+      try {
+        point = solveSliderPuzzle(
+          decodePng(Buffer.from(repData.originalImageBase64, "base64")),
+          decodePng(Buffer.from(repData.jigsawImageBase64, "base64")),
+        );
+      } catch (error) {
+        lastDetail = { attempt, stage: "solve", reason: error instanceof Error ? error.message : String(error) };
+        continue;
+      }
+      if (point.score < SLIDER_MIN_SCORE) {
+        lastDetail = { attempt, stage: "solve", reason: "low match score", score: Number(point.score.toFixed(3)) };
+        continue;
+      }
+      const { pointJson, captchaVerification } = sliderPointPayload(repData.secretKey, repData.token, point.x, point.y);
+      const checkResponse = await this.requestRaw(`${SLIDER_API_BASE}/check`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          captchaType: "blockPuzzle",
+          pointJson,
+          token: repData.token,
+          clientUid,
+          projectCode: SLIDER_PROJECT_CODE,
+          ts: Date.now(),
+        }),
+      });
+      const verdict = await checkResponse.json().catch(() => undefined) as { success?: boolean; repMsg?: string } | undefined;
+      if (verdict?.success) return captchaVerification;
+      lastDetail = { attempt, stage: "check", reason: verdict?.repMsg ?? "rejected" };
+    }
+    throw new CliError(
+      "CAS requires an interactive CAPTCHA and the slider solver could not pass it.",
+      "CAS_INTERACTIVE_CHALLENGE_REQUIRED",
+      2,
+      {
+        service: this.config.name,
+        passwordSubmitted: false,
+        captchaSolver: lastDetail,
+      },
+    );
   }
 
   /** Seed the same encrypted cache after a user completes the official browser login. */
@@ -367,6 +472,12 @@ export class CasSession {
 function requiresInteractiveCaptcha(page: string): boolean {
   return /name=["']g-recaptcha-response["']/i.test(page)
     && /(?:slideVerify|captchaVerification|su-recaptcha)/i.test(page);
+}
+
+/** The bundled slider solver is on by default; `SUSTECH_CAS_SLIDER=0` restores the upstream fail-closed behaviour. */
+function sliderSolverEnabled(): boolean {
+  const value = process.env.SUSTECH_CAS_SLIDER?.trim().toLowerCase();
+  return value !== "0" && value !== "false" && value !== "off";
 }
 
 function collapseText(value: string): string {
