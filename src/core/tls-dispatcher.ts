@@ -166,12 +166,12 @@ export function browserDispatcher(): FingerprintDispatcher | undefined {
   const inner = proxy
     ? new ProxyAgent({
       uri: proxy,
-      requestTls: connect as nonNullableRequestTls,
+      requestTls: { ...(connect as object), allowH2: profile.tls.allowH2 } as nonNullableRequestTls,
       allowH2: profile.tls.allowH2,
     } as ConstructorParameters<typeof ProxyAgent>[0])
     : new Agent({
       allowH2: profile.tls.allowH2,
-      connect,
+      connect: { ...(connect as object), allowH2: profile.tls.allowH2 } as nonNullableConnectOptions,
     });
   cachedDispatcher = new FingerprintDispatcher(inner, profile);
   return cachedDispatcher;
