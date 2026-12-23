@@ -201,6 +201,18 @@ export const CAPABILITIES: readonly Capability[] = [
   capability("club advisor remove apply", "Remove one advisor record from the club via scyqjl + T_XG_NKD_STGL_STZDLS_DELETE.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
   capability("club founding submit preview", "Print the exact 成立社团 submission payloads (T_XG_NKD_STGL_STXX_SAVE + STSQCL/submit_stxx) after checking STZC without submitting them.", "plan", { authentication: "sustech-cas", status: "preview" }),
   capability("club founding submit apply", "Save the club record and submit the founding application via STSQCL/submit_stxx, then read the flow state back.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("syjy courses", "List 书院教育 (syjy) course projects visible for registration (课程报名/立项课程).", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy registrations", "Read the student's 书院教育 registration records (报名记录) with status, timestamps, and description.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy assignments", "Read the student's 书院教育 assignment rows (作业提交) exposed after registration approval.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy submissions", "Read the student's 书院教育 assignment submission records (attachment URL and submit time).", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy materials", "Read the 书院教育 materials (资料) published to the student.", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy profile", "Read one student's 书院教育 basic profile row (class, college, enrollment status).", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy seats", "Read the remaining seat count for one 书院教育 course project (立项课程).", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy eligibility", "Check whether the student already passed a 书院教育 course type (same-type eligibility check).", "read", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy register preview", "Check the student's 书院教育 registration state and print the exact registration payload without submitting anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy register apply", "Submit one 书院教育 course-project registration (报名立项) to ehall and read it back.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
+  capability("syjy submit preview", "Resolve one 书院教育 assignment row and print the exact upload/submit plan without uploading anything.", "plan", { authentication: "sustech-cas", status: "preview" }),
+  capability("syjy submit apply", "Upload one assignment file and record it as the 书院教育 assignment submission, then read it back.", "mutation", { authentication: "sustech-cas", confirmation: "required", status: "preview" }),
 ] as const;
 
 function capability(

@@ -31,6 +31,7 @@ export function inferCommandName(argv: string[]): string {
     || (group === "booking" && ["create", "cancel"].includes(command))
     || (group === "lib-booking" && ["create", "cancel"].includes(command))
     || (group === "library" && command === "local")
+    || (group === "syjy" && (command === "register" || command === "submit"))
   ) {
     return positionals.slice(0, 3).join(" ");
   }

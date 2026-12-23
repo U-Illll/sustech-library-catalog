@@ -31,6 +31,8 @@ const MUTATION_CONSEQUENCES: Readonly<Record<string, readonly string[]>> = {
   "club member remove apply": ["ehall.club.member.remove"],
   "club advisor remove apply": ["ehall.club.advisor.remove"],
   "club founding submit apply": ["ehall.club.founding.submit"],
+  "syjy register apply": ["ehall.syjy.register"],
+  "syjy submit apply": ["ehall.syjy.submit"],
   "pms upload apply": ["pms.upload"],
   "pms delete apply": ["pms.delete"],
   "auth login": ["credentials.store"],

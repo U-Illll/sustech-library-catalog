@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -213,6 +214,22 @@ import { EhallSession } from "./leave/auth.js";
 import { LeaveClient } from "./leave/client.js";
 import { applyLeavePlan, buildLeavePlan, normaliseLeaveType, type LeaveSubmitInput } from "./leave/submit.js";
 import { formatLeaveApply, formatLeavePreview, formatLeaveStatus } from "./leave/text.js";
+import { SyjyClient } from "./syjy/client.js";
+import { buildSyjyRegisterPlan, buildSyjySubmitPlan, syjyEq, syjyTimestamp } from "./syjy/plan.js";
+import {
+  formatSyjyAssignments,
+  formatSyjyCourses,
+  formatSyjyEligibility,
+  formatSyjyMaterials,
+  formatSyjyProfile,
+  formatSyjyRegisterOutcome,
+  formatSyjyRegisterPreview,
+  formatSyjyRegistrations,
+  formatSyjySeats,
+  formatSyjySubmissions,
+  formatSyjySubmitOutcome,
+  formatSyjySubmitPreview,
+} from "./syjy/text.js";
 import { ClubClient } from "./club/client.js";
 import { formatClubAdvisors, formatClubInfo, formatClubList, formatClubMembers, formatClubMine, formatClubWriteOutcome, formatClubWritePreview, maskEmail, maskPhone } from "./club/text.js";
 import {
@@ -649,6 +666,18 @@ Usage:
   sustech club advisor remove apply CLUB [--teacher-gh GH] [--advisor-wid WID] --confirm
   sustech club founding submit preview CLUB [--credentials-file PATH]
   sustech club founding submit apply CLUB --confirm
+  sustech syjy courses [--page N] [--page-size N] [--credentials-file PATH]
+  sustech syjy registrations [--xsid SID] [--kclxid KCLXID] [--status BMZT] [--page N] [--page-size N] [--credentials-file PATH]
+  sustech syjy assignments [--page N] [--page-size N] [--credentials-file PATH]
+  sustech syjy submissions [--xsid SID] [--page N] [--page-size N] [--credentials-file PATH]
+  sustech syjy materials [--page N] [--page-size N] [--credentials-file PATH]
+  sustech syjy profile [--xsid SID] [--credentials-file PATH]
+  sustech syjy seats --kclxid KCLXID [--credentials-file PATH]
+  sustech syjy eligibility --kclx KCLX [--credentials-file PATH]
+  sustech syjy register preview --kclxid KCLXID [--xsid SID] [--sjlx 1|2] [--sjts DAYS] [--xnsjnr CODE] [--xwsjnr CODE] [--content TEXT] [--wid WID] [--credentials-file PATH]
+  sustech syjy register apply --kclxid KCLXID [--xsid SID] [--sjlx 1|2] [--sjts DAYS] [--xnsjnr CODE] [--xwsjnr CODE] [--content TEXT] [--wid WID] --confirm
+  sustech syjy submit preview --assignment WID --file PATH [--filename NAME] [--credentials-file PATH]
+  sustech syjy submit apply --assignment WID --file PATH [--filename NAME] --confirm
 
 Output:
   Text is the default for people. Agents should pass --json; bulk consumers can pass --jsonl.
@@ -808,6 +837,17 @@ type Values = OutputFlags & {
   "contact-name"?: string;
   "contact-phone"?: string;
   attachment?: string;
+  kclxid?: string;
+  kclx?: string;
+  xsid?: string;
+  wid?: string;
+  sjlx?: string;
+  sjts?: string;
+  xnsjnr?: string;
+  xwsjnr?: string;
+  content?: string;
+  assignment?: string;
+  filename?: string;
   yes?: boolean;
   help?: boolean;
 };
@@ -962,6 +1002,10 @@ async function main(argv: string[]): Promise<void> {
   }
   if (group === "club") {
     await runClub(parsed.positionals, values, output);
+    return;
+  }
+  if (group === "syjy") {
+    await runSyjy(parsed.positionals, values, output);
     return;
   }
   if (group === "calendar") {
@@ -3036,6 +3080,247 @@ async function runClubWrite(
     },
     text: formatClubWriteOutcome(plan, acks, verification),
   }, output);
+}
+
+function syjyStudentId(values: Values, credentials: Credentials): string {
+  return typeof values.xsid === "string" && values.xsid.trim()
+    ? values.xsid.trim()
+    : credentials.sid;
+}
+
+async function runSyjy(
+  positionals: string[],
+  values: Values,
+  output: ReturnType<typeof resolveOutputOptions>,
+): Promise<void> {
+  const command = positionals[1];
+  const credentials = await resolvedCredentials(values);
+  const session = new EhallSession(credentials, { sessionCache: {} });
+  const client = new SyjyClient(session);
+  const pageSize = parsePositiveInteger(values["page-size"], 100, "--page-size");
+  const pageNumber = parsePositiveInteger(values.page, 1, "--page");
+
+  if (command === "courses" && positionals.length === 2) {
+    const result = await client.courses(pageSize, pageNumber);
+    writeSuccess({
+      command: "syjy courses",
+      data: { totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjyCourses(result),
+      items: result.rows,
+      summary: { total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "registrations" && positionals.length === 2) {
+    const xsid = syjyStudentId(values, credentials);
+    const conditions = [syjyEq("XSID", xsid)];
+    if (typeof values.kclxid === "string" && values.kclxid.trim()) conditions.push(syjyEq("KCLXID", values.kclxid.trim()));
+    if (typeof values.status === "string" && values.status.trim()) conditions.push(syjyEq("BMZT", values.status.trim()));
+    const result = await client.registrations(conditions, pageSize, pageNumber);
+    writeSuccess({
+      command: "syjy registrations",
+      data: { xsid, totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjyRegistrations(result),
+      items: result.rows,
+      summary: { xsid, total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "assignments" && positionals.length === 2) {
+    const result = await client.assignments(pageSize, pageNumber);
+    writeSuccess({
+      command: "syjy assignments",
+      data: { totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjyAssignments(result),
+      items: result.rows,
+      summary: { total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "submissions" && positionals.length === 2) {
+    const xsid = syjyStudentId(values, credentials);
+    const result = await client.submissions([syjyEq("XSID", xsid)], pageSize, pageNumber);
+    writeSuccess({
+      command: "syjy submissions",
+      data: { xsid, totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjySubmissions(result),
+      items: result.rows,
+      summary: { xsid, total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "materials" && positionals.length === 2) {
+    const result = await client.materials(pageSize, pageNumber);
+    writeSuccess({
+      command: "syjy materials",
+      data: { totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjyMaterials(result),
+      items: result.rows,
+      summary: { total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "profile" && positionals.length === 2) {
+    const xsid = syjyStudentId(values, credentials);
+    const result = await client.studentProfile(xsid);
+    writeSuccess({
+      command: "syjy profile",
+      data: { xsid, totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjyProfile(result),
+      items: result.rows,
+      summary: { xsid, total: result.totalSize, count: result.rows.length },
+    }, output);
+    return;
+  }
+
+  if (command === "seats" && positionals.length === 2) {
+    const kclxid = required(values.kclxid, "--kclxid");
+    const seats = await client.seats(kclxid);
+    writeSuccess({
+      command: "syjy seats",
+      data: { kclxid, seats: seats ?? null },
+      text: formatSyjySeats(kclxid, seats),
+    }, output);
+    return;
+  }
+
+  if (command === "eligibility" && positionals.length === 2) {
+    const kclx = required(values.kclx, "--kclx");
+    const result = await client.eligibility(kclx);
+    writeSuccess({
+      command: "syjy eligibility",
+      data: { kclx, totalSize: result.totalSize, rows: result.rows },
+      text: formatSyjyEligibility(kclx, result),
+      items: result.rows,
+      summary: { kclx, total: result.totalSize },
+    }, output);
+    return;
+  }
+
+  if (command === "register" && (positionals[2] === "preview" || positionals[2] === "apply") && positionals.length === 3) {
+    const mode = positionals[2];
+    const commandName = `syjy register ${mode}`;
+    if (mode === "apply" && values.confirm !== true) {
+      throw new ConfirmationRequiredError(
+        commandName,
+        "sustech syjy register apply files a real 书院教育 course-project registration (报名立项) in ehall.",
+      );
+    }
+    const kclxid = required(values.kclxid, "--kclxid");
+    const xsid = syjyStudentId(values, credentials);
+    const sjlx = (values.sjlx ?? "1").trim();
+    if (sjlx !== "1" && sjlx !== "2") throw usageError("--sjlx must be 1 (校内实践) or 2 (校外实践).");
+    const sjts = (values.sjts ?? "5").trim();
+    const xnsjnr = sjlx === "1" ? (values.xnsjnr ?? "3").trim() : undefined;
+    const xwsjnr = sjlx === "2" ? values.xwsjnr?.trim() : undefined;
+    const content = typeof values.content === "string" ? values.content.trim() : "";
+    const plan = await buildSyjyRegisterPlan(client, {
+      kclxid,
+      xsid,
+      sjlx,
+      sjts,
+      ...(xnsjnr ? { xnsjnr } : {}),
+      ...(xwsjnr ? { xwsjnr } : {}),
+      content,
+      ...(typeof values.wid === "string" && values.wid.trim() ? { wid: values.wid.trim() } : {}),
+    });
+    if (mode === "preview") {
+      writeSuccess({
+        command: commandName,
+        data: {
+          mode: "preview",
+          mutation: false,
+          input: plan.input,
+          existing: plan.existing,
+          related: plan.related,
+          warnings: plan.warnings,
+        },
+        text: formatSyjyRegisterPreview(plan),
+      }, output);
+      return;
+    }
+    const ack = await client.saveRegistration(plan.input);
+    const verification = (await client.registrations([
+      syjyEq("XSID", plan.input.XSID),
+      syjyEq("KCLXID", plan.input.KCLXID),
+    ], 100, 1)).rows.find((row) => row.WID === plan.input.WID);
+    writeSuccess({
+      command: commandName,
+      data: {
+        mode: "apply",
+        mutation: true,
+        input: plan.input,
+        ack,
+        verified: Boolean(verification),
+        verification: verification ?? null,
+        warnings: plan.warnings,
+      },
+      text: formatSyjyRegisterOutcome(plan, ack, verification),
+    }, output);
+    return;
+  }
+
+  if (command === "submit" && (positionals[2] === "preview" || positionals[2] === "apply") && positionals.length === 3) {
+    const mode = positionals[2];
+    const commandName = `syjy submit ${mode}`;
+    if (mode === "apply" && values.confirm !== true) {
+      throw new ConfirmationRequiredError(
+        commandName,
+        "sustech syjy submit apply uploads a real assignment file and records the 书院教育 assignment submission in ehall.",
+      );
+    }
+    const assignment = required(values.assignment, "--assignment");
+    const file = required(values.file, "--file");
+    const plan = await buildSyjySubmitPlan(client, {
+      assignment,
+      file,
+      ...(typeof values.filename === "string" && values.filename.trim() ? { filename: values.filename.trim() } : {}),
+    }, credentials.sid);
+    if (mode === "preview") {
+      writeSuccess({
+        command: commandName,
+        data: {
+          mode: "preview",
+          mutation: false,
+          assignment: plan.assignment,
+          existing: plan.existing ?? null,
+          file: plan.filePath,
+          bytes: plan.bytes,
+          filename: plan.filename,
+          contentType: plan.contentType,
+          warnings: plan.warnings,
+        },
+        text: formatSyjySubmitPreview(plan),
+      }, output);
+      return;
+    }
+    const data = await readFile(plan.filePath);
+    const url = await client.uploadAssignment(plan.filename, new Uint8Array(data), plan.contentType);
+    const ack = await client.saveSubmission({ ZYFJ: url, WID: plan.assignment.WID, TJSJ: syjyTimestamp() });
+    const verification = (await client.submissions([syjyEq("WID", plan.assignment.WID)], 10, 1)).rows[0];
+    writeSuccess({
+      command: commandName,
+      data: {
+        mode: "apply",
+        mutation: true,
+        assignment: plan.assignment,
+        upload: { filename: plan.filename, bytes: plan.bytes, url },
+        ack,
+        verified: Boolean(verification && verification.ZYFJ === url),
+        verification: verification ?? null,
+        warnings: plan.warnings,
+      },
+      text: formatSyjySubmitOutcome(plan, url, ack, verification),
+    }, output);
+    return;
+  }
+
+  throw usageError("Usage: sustech syjy courses | registrations | assignments | submissions | materials | profile | seats | eligibility | register preview|apply | submit preview|apply ...");
 }
 
 async function runCalendar(
@@ -8669,6 +8954,8 @@ function commandConsequenceOperations(command: string): string[] {
     "club member remove apply": ["ehall.club.member.remove"],
     "club advisor remove apply": ["ehall.club.advisor.remove"],
     "club founding submit apply": ["ehall.club.founding.submit"],
+    "syjy register apply": ["ehall.syjy.register"],
+    "syjy submit apply": ["ehall.syjy.submit"],
   };
   if (command === "tis selection apply") return ["tis.cart.update", "tis.drop", "tis.bid"];
   return [...(direct[command] ?? [])];
